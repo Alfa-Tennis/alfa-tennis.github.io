@@ -178,6 +178,8 @@ const ERRORS = {
   'no-telegram-target': 'Турнир не публикуется в Telegram — выберите группу в «Изменить».',
   'invalid-duration': 'Длительность не по шагу сетки.',
   'invalid-time': 'Время не по шагу сетки.',
+  'invalid-pairs': 'В первом круге каждый может стоять только раз — проверьте пары.',
+  'group-started': 'В группе уже есть счёт — пары первого круга не поменять. Обновите страницу.',
   'not-movable': 'Такую бронь перенести нельзя.',
   'staff-reset-owner-only': 'Пароль администратору или владельцу может сбросить только владелец.',
   'owner-only': 'Это может только владелец центра.',
@@ -218,6 +220,7 @@ const ERRORS = {
   'not-an-occurrence': 'В этот день занятия нет.',
   'occurrence-finished': 'Это занятие уже прошло — менять его поздно.',
   'invalid-coaching': 'Выберите вид тренировки из списка.',
+  'not-coaching': 'Это не тренировка с тренером — вид у неё не поменять.',
   'bad-color': 'Такого цвета в палитре нет — выберите из списка.',
   'exception-not-found': 'Закрытие не найдено — возможно, его только что сняли.',
   'invalid-rule': 'Проверьте скидочное окно: часы и цену.',
@@ -2349,7 +2352,7 @@ function openMove(b) {
   const started = isPast(b.date, first.start);
 
   const body = el('div');
-  body.innerHTML = '<h3>' + (started ? 'Изменить окончание' : 'Изменить бронь') + '</h3><div class="m-sub">'
+  body.innerHTML = '<h3>' + (started && !first.coaching ? 'Изменить окончание' : 'Изменить бронь') + '</h3><div class="m-sub">'
     + escapeHtml(b.clientName + ' · сейчас ' + fmtRange(first.start, last.end)) + '</div>';
 
   let selCourt = null;
@@ -2369,6 +2372,18 @@ function openMove(b) {
 
     wrap.appendChild(fCourt); wrap.appendChild(fTime);
     body.appendChild(wrap);
+  }
+
+  // Вид тренировки с тренером — сплит стал индивидуальной, когда второй
+  // не пришёл (28.11.2026). Цена — по нынешней ставке из настроек.
+  let selKind = null;
+  if (first.coaching) {
+    const fKind = el('label', 'field'); fKind.innerHTML = '<span>Тренировка</span>';
+    selKind = document.createElement('select');
+    selKind.appendChild(opt('individual', 'Индивидуальная · ' + money(db.config.coachIndividualPerHour) + '/час'));
+    selKind.appendChild(opt('split', 'Сплит · ' + money(db.config.coachSplitPerHour) + '/час'));
+    selKind.value = first.coaching.kind;
+    fKind.appendChild(selKind); body.appendChild(fKind);
   }
 
   // Длительность — с часом окончания в подписи: у стойки думают «до
@@ -2396,7 +2411,8 @@ function openMove(b) {
 
   const hint = el('div', 'empty');
   hint.textContent = (started
-    ? 'Игра уже началась — меняется только окончание, начало и корт прежние. '
+    ? 'Игра уже началась — меняется только окончание' + (selKind ? ' и вид тренировки' : '')
+      + ', начало и корт прежние. '
     : 'Внутри дня. На другую дату — отмените и запишите заново. ')
     + 'Цена пересчитается; если бронь уже оплачена и стала дороже — появится доплата. '
     + 'Освободившееся время уйдёт в очередь ожидания.';
@@ -2411,8 +2427,9 @@ function openMove(b) {
       courtId: toCourt, exactCourt: true,
       durationMinutes: Number(selDur.value),
     };
+    if (selKind) payload.coachingKind = selKind.value;
     closeModal();
-    const go = () => moveAndWarn(payload, started ? 'Окончание изменено' : 'Сохранено');
+    const go = () => moveAndWarn(payload, started && Number(selDur.value) !== dur0 ? 'Окончание изменено' : 'Сохранено');
     if (started) go();
     else confirmCourtChange(b, toCourt, go);
   }));
@@ -7508,11 +7525,12 @@ function renderFirstMatches(view, t, canEdit) {
   };
 
   if (t.schedulePublishedAt) {
-    const all = t.taken || 0;
+    // Письма — людям: в парном турнире адресатов вдвое больше, чем пар.
+    const all = t.scheduleRecipients || t.taken || 0;
     const sent = t.scheduleNotified || 0;
     card.appendChild(txt('div', 'empty', 'Разослано ' + shortDateTime(t.schedulePublishedAt)
-      + ' · письма ушли ' + sent + ' из ' + all
-      + (sent < all ? ' — у остальных нет Telegram, им скажите сами.' : '.')
+      + ' · письма получили ' + sent + ' из ' + all + ' участников'
+      + (sent < all ? ' — у остальных нет ни Telegram, ни MAX, им скажите сами.' : '.')
       + ' Исправили время — «Разослать заново»: пост в группе поправится, письма придут ещё раз.'));
   } else {
     card.appendChild(txt('div', 'empty',
@@ -7555,6 +7573,13 @@ function renderFirstMatches(view, t, canEdit) {
   const inputs = new Map();
   // Поле, которое правили руками, «Начало» группы уже не переписывает.
   const touched = new Set();
+  // Кто с кем в первом круге — выбирает владелец (20.11.2026). Выбор
+  // меняет людей местами, а не дублирует: сервер переставляет игроков во
+  // всей группе, и каждый всё равно сыграет с каждым. Отдыхающий в
+  // нечётной группе — такое же место. После первого счёта в группе
+  // менять нельзя — тогда остаётся подпись, как раньше.
+  const pairPicks = new Map();
+  const locked = new Set(t.firstPairsLocked || []);
   keys.forEach(k => {
     const ms = firsts.filter(m => (m.group || '') === k);
     const box = el('div', 'item');
@@ -7565,14 +7590,84 @@ function renderFirstMatches(view, t, canEdit) {
     start.value = (ms.find(m => m.time) || {}).time || t.timeFrom || '10:00';
     wrapField(box, 'Начало' + (k ? ' группы' : ''), start);
 
+    const canPair = !locked.has(k);
+    // Места: [слот][сторона] и отдыхающие — в одном списке, чтобы обмен
+    // был одной операцией над массивом.
+    const seats = ms.map(m => [m.a, m.b]);
+    const g = k ? (t.groups || []).find(x => x.key === k) : null;
+    const pool = [];
+    const add = id => { if (id && pool.indexOf(id) === -1) pool.push(id); };
+    if (g) (g.table || []).forEach(r => add(r.participantId));
+    if (g) (g.matches || []).forEach(m => { add(m.a); add(m.b); });
+    seats.forEach(s => { add(s[0]); add(s[1]); });
+    const rest = pool.filter(id => !seats.some(s => s.indexOf(id) >= 0));
+    const selects = [];
+    const restSelects = [];
+    const sync = () => {
+      selects.forEach(({ sel, i, side }) => { sel.value = seats[i][side]; });
+      restSelects.forEach((sel, j) => { sel.value = rest[j]; });
+    };
+    // Выбранный уходит со своего места, на его место садится прежний.
+    const place = (id, put) => {
+      for (let i = 0; i < seats.length; i++) {
+        for (let s = 0; s < 2; s++) if (seats[i][s] === id) { seats[i][s] = put; return; }
+      }
+      const j = rest.indexOf(id);
+      if (j >= 0) rest[j] = put;
+    };
+    const pick = (cur, next) => { if (next !== cur) place(next, cur); };
+    const playerSelect = () => {
+      const sel = document.createElement('select');
+      pool.forEach(id => sel.appendChild(opt(id, surnameFirst(nameOf(id)))));
+      return sel;
+    };
+    if (canPair) pairPicks.set(k, ms.map((m, i) => ({ id: m.id, seat: seats[i] })));
+
     ms.forEach((m, i) => {
       const inp = document.createElement('input');
       inp.type = 'time';
       inp.value = m.time || addMin(start.value, i * FIRST_MATCH_STEP);
       inp.addEventListener('input', () => touched.add(m.id));
       inputs.set(m.id, inp);
-      wrapField(box, nameOf(m.a) + ' — ' + nameOf(m.b), inp);
+      if (!canPair) { wrapField(box, nameOf(m.a) + ' — ' + nameOf(m.b), inp); return; }
+
+      const row = el('div', 'fm-pair');
+      [0, 1].forEach(side => {
+        const sel = playerSelect();
+        sel.setAttribute('aria-label', (side ? 'Второй' : 'Первый') + ' в матче ' + (i + 1));
+        sel.addEventListener('change', () => {
+          const cur = seats[i][side];
+          pick(cur, sel.value);
+          seats[i][side] = sel.value;
+          sync();
+        });
+        selects.push({ sel, i, side });
+        if (side) row.appendChild(txt('span', 'fm-vs', '—'));
+        row.appendChild(sel);
+      });
+      inp.setAttribute('aria-label', 'Время матча ' + (i + 1));
+      row.appendChild(inp);
+      box.appendChild(row);
     });
+    if (canPair && rest.length) {
+      rest.forEach((id, j) => {
+        const sel = playerSelect();
+        sel.addEventListener('change', () => {
+          pick(rest[j], sel.value);
+          rest[j] = sel.value;
+          sync();
+        });
+        restSelects.push(sel);
+        wrapField(box, 'Отдыхает в первом круге', sel);
+      });
+    }
+    if (canPair) {
+      sync();
+      box.appendChild(txt('div', 't2', 'Кто с кем играет первым — выберите в списках: игроки меняются местами, '
+        + 'остальные круги перестроятся сами, каждый всё равно сыграет с каждым.'));
+    } else if (seats.length) {
+      box.appendChild(txt('div', 't2', 'Пары уже не поменять: в ' + (k ? 'группе' : 'сетке') + ' есть счёт.'));
+    }
     start.addEventListener('input', () => ms.forEach((m, i) => {
       if (!touched.has(m.id)) inputs.get(m.id).value = addMin(start.value, i * FIRST_MATCH_STEP);
     }));
@@ -7588,6 +7683,10 @@ function renderFirstMatches(view, t, canEdit) {
   const payload = publish => ({
     id: t.id,
     times: Array.from(inputs.entries()).reduce((o, [id, inp]) => Object.assign(o, { [id]: inp.value }), {}),
+    pairs: Array.from(pairPicks.values()).reduce((o, list) => {
+      list.forEach(x => { o[x.id] = x.seat.slice(); });
+      return o;
+    }, {}),
     note: note.value,
     publish,
   });
@@ -7616,9 +7715,10 @@ function confirmPublishSchedule(t, payload) {
     closeModal();
     act(() => api('adminTournamentSchedule', payload)).then(res => {
       if (!res) return;
-      const all = (res.tournament && res.tournament.taken) || 0;
+      const tt = res.tournament || {};
+      const all = tt.scheduleRecipients || tt.taken || 0;
       const post = res.post || {};
-      toast('Разослано: письма ушли ' + (res.notified || 0) + ' из ' + all
+      toast('Разослано: письма получили ' + (res.notified || 0) + ' из ' + all + ' участников'
         + (post.error ? '. Пост в группу не ушёл: ' + tgErrorText(post.error)
           : (post.skipped ? '. В группу турнир не публикуется.' : '. Пост в группе — готово.')), 7000);
     });

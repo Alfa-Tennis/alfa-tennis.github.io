@@ -254,6 +254,16 @@ a.btn.sec:visited { color: var(--ink); }
 .item.pick.on { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-tint); }
 .item .t1 { font-weight: 600; }
 .item .t2 { font-size: 13px; color: var(--ink-soft); margin-top: 2px; }
+/* Матч первого круга: двое и время одной строкой, на телефоне — столбиком. */
+.fm-pair { display: grid; grid-template-columns: 1fr auto 1fr 110px; gap: 8px; align-items: center; margin-bottom: 8px; }
+.fm-pair select, .fm-pair input {
+  width: 100%; min-width: 0; border: 1px solid var(--line); border-radius: 9px; padding: 9px 11px; background: #fff;
+}
+.fm-pair .fm-vs { color: var(--ink-soft); }
+@media (max-width: 640px) {
+  .fm-pair { grid-template-columns: 1fr; gap: 4px; margin-bottom: 16px; }
+  .fm-pair .fm-vs { display: none; }
+}
 /* Подсказка «похоже, тот же человек» — заметнее серой строки, но не тревога. */
 .item .twin-line { font-size: 13px; color: var(--warn); font-weight: 600; margin-top: 4px; }
 .merge-found { font-size: 14px; margin: 4px 0 10px; }
