@@ -2727,22 +2727,44 @@ function startBooking() {
     body.appendChild(n);
   }
 
+  // Номер запроса — один на это окно, а не на нажатие. Ответ мог не
+  // дойти, хотя бронь уже записана (07.12.2026 сервер по 25 секунд ждал
+  // Telegram, страница бросала ждать), и повтор с новым номером сервер
+  // принимал за вторую бронь: соседний корт или «время заняли» — занятое
+  // своей же бронью. С тем же номером сервер отдаёт уже записанное.
+  // Две брони на оба корта сразу (четверо играют одиночки) так и остаются
+  // возможны: вторая бронь — это новое окно и новый номер.
+  const requestId = 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+
   const acts = el('div', 'm-acts');
   const confirm = btn('Забронировать', 'btn', async () => {
     confirm.disabled = true;
     confirm.textContent = 'Бронируем…';
+    const payload = {
+      date: state.date,
+      start: info.start,
+      durationMinutes: info.minutes,
+      courtId: state.courtFilter,
+      exactCourt: state.courtFilter !== null,
+      // Сумму сервер считает сам и присланной не верит — отправляем
+      // только что и сколько взяли.
+      extras: extrasList().map(x => ({ id: x.id, qty: x.qty })),
+      clientRequestId: requestId,
+    };
     try {
-      const res = await api('createBooking', {
-        date: state.date,
-        start: info.start,
-        durationMinutes: info.minutes,
-        courtId: state.courtFilter,
-        exactCourt: state.courtFilter !== null,
-        // Сумму сервер считает сам и присланной не верит — отправляем
-        // только что и сколько взяли.
-        extras: extrasList().map(x => ({ id: x.id, qty: x.qty })),
-        clientRequestId: 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
-      });
+      let res;
+      try {
+        res = await api('createBooking', payload);
+      } catch (e) {
+        // Сеть оборвалась или ответа не дождались — у отказа нет кода
+        // сервера. Переспрашиваем сами тем же номером: прошла бронь —
+        // сервер её и вернёт, не прошла — запишет сейчас. Человеку не
+        // нужно гадать, нажимать ли второй раз. Код сервера — строка:
+        // у обрыва (`AbortError`) браузер ставит свой числовой `code`.
+        if (typeof e.code === 'string') throw e;
+        confirm.textContent = 'Проверяем…';
+        res = await api('createBooking', payload);
+      }
       closeModal();
       setPlan(null);
       await refreshAvailability();
@@ -2774,6 +2796,13 @@ function startBooking() {
         await refreshAvailability();
         renderDays(); renderGrid(); renderPicker();
         openGapBlocked(planInfo() || info, d.gaps || [], d.opensAt ? Date.parse(d.opensAt) : null);
+        return;
+      }
+      if (typeof e.code !== 'string') {
+        // Не ответил и повтор. Нажать ещё раз безопасно — номер тот же,
+        // — но человек должен знать, что бронь, возможно, уже есть.
+        refreshMine().catch(() => {});
+        toast('Сервер не ответил. Бронь могла пройти — проверьте «Мои брони» или нажмите ещё раз: дубля не будет.', 6000);
         return;
       }
       toast(errorText(e.code), 4000);
