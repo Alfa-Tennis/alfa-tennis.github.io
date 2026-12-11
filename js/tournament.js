@@ -225,6 +225,7 @@ function render() {
   const groups = el('div', 'sheet-groups');
   if (!blankKnockout) (t.groups || []).forEach(g => renderGroup(groups, t, g));
   view.appendChild(groups);
+  if (!state.blank) renderEarly(view, t);
   // «АЛЬФА» и «БЕТА» — те же названия, что в объявлениях турнира: люди
   // ищут на странице именно их, а не «плей-офф с утешительной».
   // Каждая сетка — своим листом (просьба организатора 08.11.2026): вдвоём
@@ -556,6 +557,33 @@ function crossCell(t, g, meId, rivalId) {
   if (m.walkover) return '<span class="' + (won ? 'w' : 'l') + '">' + (won ? '+' : '−') + '</span>';
   const sets = (m.sets || []).map(s => (iAmA ? s[0] + ':' + s[1] : s[1] + ':' + s[0])).join(' ');
   return '<span class="' + (won ? 'w' : 'l') + '">' + escapeHtml(sets) + '</span>';
+}
+
+// Матчи стыков и плей-офф, начатые до конца групп: сетки ещё нет, а пара
+// уже известна наверняка. Когда группы доиграют, они встанут в сетку, и
+// этот список исчезнет.
+function renderEarly(view, t) {
+  const list = t.early || [];
+  if (!list.length) return;
+  // На лист групп не идёт: масштаб листа подобран под таблицы, а через
+  // несколько минут эти пары и так встанут в сетку.
+  const card = el('div', 'card noprint');
+  card.innerHTML = '<h2>Досрочно</h2>';
+  list.forEach(m => {
+    const row = el('div', 'match');
+    const a = escapeHtml(nameOf(t, m.a));
+    const b = escapeHtml(nameOf(t, m.b));
+    const score = !m.winner ? '' : m.walkover ? 'без игры'
+      : (m.sets || []).map(s => s[0] + ':' + s[1]).join(' ');
+    row.innerHTML = '<div class="who">' + escapeHtml(m.label) + ': '
+      + (m.winner === 'a' ? '<b>' + a + '</b>' : a) + ' — '
+      + (m.winner === 'b' ? '<b>' + b + '</b>' : b)
+      + (score ? ' <span class="pill ok">' + escapeHtml(score) + '</span>' : '') + '</div>';
+    card.appendChild(row);
+  });
+  card.appendChild(txt('div', 'empty', 'Эти пары известны наверняка ещё до конца групп. '
+    + 'Сетка соберётся, когда будет сыгран последний матч групп.'));
+  view.appendChild(card);
 }
 
 // Матч за третье место — отдельной карточкой: он никуда не ведёт и в

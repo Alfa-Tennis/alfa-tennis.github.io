@@ -165,6 +165,13 @@ const ERRORS = {
   'group-too-big': 'Группа выходит больше 16 — добавьте групп.',
   'advance-too-big': 'Из группы выходит столько же, сколько в ней играет, — уменьшите число групп или выходящих.',
   'scheme-unfit': 'Стыкам нужно хотя бы две группы и по трое в каждой — выберите другой выход.',
+  'early-conflict': 'Это поменяет пару досрочного матча, у которого уже есть счёт. Сначала сотрите его счёт:',
+  'early-locked': 'Досрочные матчи уже идут — схему выхода не поменять: пары считались под неё.',
+  'early-unknown': 'Эта пара больше не известна наверняка — обновите страницу.',
+  'early-exists': 'Этот матч уже начат досрочно.',
+  'early-scored': 'У матча уже есть счёт — сначала сотрите его.',
+  'too-early': 'Рано: в группах ещё много несыгранных матчей.',
+  'groups-finished': 'Группы уже доиграны — запустите плей-офф.',
   'kind-locked':'Записавшиеся уже есть — одиночный турнир парным не сделать (и наоборот). Заведите новый.',
   'needs-partner': 'Он ищет пару — в состав встаёт только пара. Сведите его с кем-то кнопкой «Свести в пару».',
   'not-seeking': 'Сводить можно только двоих из «ищут пару».',
@@ -7342,6 +7349,7 @@ function renderTournamentCard(view) {
   if (t.status !== 'finished') renderFirstMatches(view, t, canEdit);
   renderTournamentRoster(view, t, canEdit);
   (t.groups || []).forEach(g => renderTournamentGroup(view, t, g));
+  renderEarly(view, t);
   // Клуб зовёт сетки «АЛЬФА» и «БЕТА», и людям знакомы именно эти
   // названия — в объявлениях турнира стоят они.
   renderTournamentBracket(view, t, 'playin', 'СТЫКИ', 'второе место против третьего из другой группы, победитель — в АЛЬФА');
@@ -7739,6 +7747,112 @@ function betaSub(t) {
   if (places === 1) return 'третьи места из групп';
   if (places > 1) return 'места с третьего по ' + (2 + places) + '-е';
   return 'кто не вышел из группы';
+}
+
+// Досрочный старт: последний матч группы затянулся, а часть пар стыков и
+// плей-офф уже известна наверняка — при любом его исходе. Их можно
+// играть на свободном корте. Какие пары гарантированы, считает сервер
+// (earlyPlan); когда группы доиграны, сетка собирается сама, и счёт
+// досрочных встаёт в неё.
+function renderEarly(view, t) {
+  const plan = t.earlyPlan;
+  const started = t.early || [];
+  if (!plan && !started.length) return;
+  const card = el('div', 'card');
+  card.innerHTML = '<h2>Досрочно <span class="sub">стыки и плей-офф, пока группы доигрывают</span></h2>';
+  view.appendChild(card);
+
+  started.forEach(m => card.appendChild(earlyRow(t, m)));
+
+  if (!plan) return;
+  const variant = (t.playoffPlans || []).find(v => v.scheme === plan.scheme && v.advance === plan.advance);
+  const scheme = el('div', 'item');
+  scheme.innerHTML = '<div class="t2">Схема выхода: '
+    + (variant ? escapeHtml(playoffSchemeTitle(variant, (t.groups || []).length)) : '—')
+    + (plan.locked ? ' — менять нельзя: досрочные пары считались под неё.' : '') + '</div>';
+  if (!plan.locked && (t.playoffPlans || []).length > 1) {
+    const acts = el('div', 'acts');
+    acts.appendChild(btn('Сменить', 'btn sm sec', () => openEarlyScheme(t)));
+    scheme.appendChild(acts);
+  }
+  card.appendChild(scheme);
+
+  if (plan.error === 'too-early') {
+    card.appendChild(txt('div', 'empty', 'Досрочно можно начать, когда в группах останется один-два '
+      + 'несыгранных матча (при счёте в два сета — один). Сейчас не сыграно ' + plan.left + '.'));
+    return;
+  }
+  if (!plan.list.length) {
+    card.appendChild(txt('div', 'empty', started.length
+      ? 'Больше известных наверняка пар нет.'
+      : 'Пока ни одна пара не известна наверняка: недоигранный матч может пересадить людей.'));
+    return;
+  }
+  card.appendChild(txt('div', 't2', 'Эти пары не изменятся при любом счёте недоигранных матчей:'));
+  plan.list.forEach(o => {
+    const it = el('div', 'item');
+    it.innerHTML = '<div class="t1">' + escapeHtml(o.label) + ': '
+      + escapeHtml(participantName(t, o.a)) + ' — ' + escapeHtml(participantName(t, o.b)) + '</div>'
+      + (o.busy.length ? '<div class="t2">Ещё доигрывает группу: '
+        + escapeHtml(o.busy.map(id => participantName(t, id)).join(', ')) + '</div>' : '');
+    const acts = el('div', 'acts');
+    acts.appendChild(btn('Начать', 'btn sm', () =>
+      act(() => api('adminTournamentEarly', { id: t.id, op: 'start', key: o.key }), 'Матч начат досрочно')));
+    it.appendChild(acts);
+    card.appendChild(it);
+  });
+}
+
+function earlyRow(t, m) {
+  const it = el('div', 'item' + (m.winner ? '' : ' hl'));
+  const a = participantName(t, m.a);
+  const b = participantName(t, m.b);
+  it.innerHTML = '<div class="t1">' + escapeHtml(m.label) + ': '
+    + (m.winner === 'a' ? '<b>' + escapeHtml(a) + '</b>' : escapeHtml(a)) + ' — '
+    + (m.winner === 'b' ? '<b>' + escapeHtml(b) + '</b>' : escapeHtml(b))
+    + (m.winner ? ' <span class="pill ok">' + escapeHtml(matchScoreText(m)) + '</span>' : '')
+    + '</div>';
+  const acts = el('div', 'acts');
+  acts.appendChild(btn(m.winner ? 'Изменить счёт' : 'Счёт', 'btn sm', () => openScoreForm(t, m)));
+  if (!m.winner) {
+    acts.appendChild(btn('Убрать', 'btn sm sec', () =>
+      act(() => api('adminTournamentEarly', { id: t.id, op: 'cancel', matchId: m.id }), 'Досрочный матч убран')));
+  }
+  it.appendChild(acts);
+  return it;
+}
+
+// Схема выхода до первой досрочной пары — тем же списком вариантов, что
+// и при запуске плей-офф: гарантии считаются под выбранную.
+function openEarlyScheme(t) {
+  const variants = t.playoffPlans || [];
+  let choice = variants.find(v => v.scheme === t.earlyPlan.scheme && v.advance === t.earlyPlan.advance)
+    || variants[0] || null;
+  const body = el('div');
+  body.innerHTML = '<h3>Как выходят из групп</h3><div class="m-sub">' + escapeHtml(t.title) + '</div>';
+  const ways = el('div');
+  const draw = () => {
+    ways.innerHTML = '';
+    variants.forEach(v => {
+      const it = el('div', 'item pick' + (v === choice ? ' on' : ''));
+      it.innerHTML = playoffPlanHtml(v, (t.groups || []).length);
+      it.addEventListener('click', () => { choice = v; draw(); });
+      ways.appendChild(it);
+    });
+  };
+  body.appendChild(ways);
+  draw();
+  body.appendChild(txt('div', 'empty', 'После первого досрочного матча схему уже не поменять.'));
+  const acts = el('div', 'm-acts');
+  acts.appendChild(btn('Отмена', 'btn sec', closeModal));
+  acts.appendChild(btn('Сохранить', 'btn', () => {
+    closeModal();
+    if (!choice) return;
+    act(() => api('adminTournamentEarly', { id: t.id, op: 'scheme', scheme: choice.scheme, advance: choice.advance }),
+      'Схема выхода сохранена');
+  }));
+  body.appendChild(acts);
+  showModal(body);
 }
 
 function renderThirdPlace(view, t, match, title) {
@@ -8484,7 +8598,7 @@ function openScoreForm(t, m, firstId) {
   if (m.winner) {
     acts.appendChild(btn('Стереть счёт', 'btn danger', () => {
       closeModal();
-      act(() => api('adminTournamentScore', { id: t.id, matchId: m.id, clear: true }), 'Счёт стёрт');
+      scoreAct(api('adminTournamentScore', { id: t.id, matchId: m.id, clear: true }), 'Счёт стёрт');
     }));
   }
   acts.appendChild(btn('Сохранить', 'btn', () => {
@@ -8495,7 +8609,7 @@ function openScoreForm(t, m, firstId) {
     }
     if (!sets.length) { toast('Введите счёт'); return; }
     closeModal();
-    act(() => api('adminTournamentScore', { id: t.id, matchId: m.id, sets }), 'Счёт записан');
+    scoreAct(api('adminTournamentScore', { id: t.id, matchId: m.id, sets }), 'Счёт записан');
   }));
   body.appendChild(acts);
 
@@ -8507,13 +8621,27 @@ function openScoreForm(t, m, firstId) {
   [[L, R], [R, L]].forEach(([absent, present]) => {
     wo.appendChild(btn(participantName(t, m[absent]), 'btn sm sec', () => {
       closeModal();
-      act(() => api('adminTournamentScore',
+      scoreAct(api('adminTournamentScore',
         { id: t.id, matchId: m.id, walkover: present }), 'Техническое поражение');
     }));
   });
   body.appendChild(wo);
 
   showModal(body);
+}
+
+// Последний матч групп при досрочных собирает плей-офф сам — об этом
+// стоит сказать словами, иначе сетка просто «появилась».
+async function scoreAct(request, okText) {
+  const res = await act(() => request);
+  if (!res) return;
+  if (res.earlyLaunched) {
+    toast('Группы доиграны — плей-офф собран, досрочные матчи на своих местах', 6000);
+  } else if (res.earlyDropped) {
+    toast(okText + '. Досрочная пара без счёта убрана: она больше не известна наверняка', 6000);
+  } else {
+    toast(okText);
+  }
 }
 
 // Снятие по ходу турнира. Главный вопрос тут не «снимать ли», а что делать
@@ -8795,6 +8923,23 @@ function confirmDraw(t) {
 // Перед плей-офф выход ещё можно поменять: варианты посчитаны по тем
 // группам, что доиграны, без снявшихся. Выбранный на жеребьёвке отмечен.
 function confirmPlayoff(t) {
+  // При досрочных матчах схема уже выбрана — под неё они и считались.
+  // Обычно сетка собирается сама с последним матчем групп; кнопка здесь,
+  // только если сама она не собралась.
+  if ((t.early || []).length) {
+    const body = el('div');
+    body.innerHTML = '<h3>Запустить плей-офф?</h3><div class="m-sub">' + escapeHtml(t.title) + '</div>';
+    body.appendChild(txt('div', 'empty', 'Сетки соберутся по таблицам групп, досрочные матчи встанут на свои места.'));
+    const acts = el('div', 'm-acts');
+    acts.appendChild(btn('Отмена', 'btn sec', closeModal));
+    acts.appendChild(btn('Собрать сетки', 'btn', () => {
+      closeModal();
+      act(() => api('adminStartPlayoff', { id: t.id }), 'Плей-офф собран');
+    }));
+    body.appendChild(acts);
+    showModal(body);
+    return;
+  }
   const variants = t.playoffPlans || [];
   let choice = variants.find(v => v.scheme === (t.format.scheme || 'fill') && v.advance === t.format.advance)
     || variants[0] || null;
@@ -8830,13 +8975,17 @@ function confirmPlayoff(t) {
 
 // Один вариант выхода из групп — две строки: кто куда идёт и сколько это
 // стоит по времени. Числа приходят с сервера (schemePlans).
-function playoffPlanHtml(v, groupCount) {
+function playoffSchemeTitle(v, groupCount) {
   const per = v.advance === 1 ? 'По одному из группы' : 'По ' + v.advance + ' из группы';
-  const head = v.scheme === 'playin'
+  return v.scheme === 'playin'
     ? 'Первые — в АЛЬФА, вторые и третьи играют стыки'
     : v.scheme === 'byes'
       ? per + ', лучшим — свободный проход'
       : per + (v.alpha > groupCount * v.advance ? ', сетку добираем лучшими из невышедших' : '');
+}
+
+function playoffPlanHtml(v, groupCount) {
+  const head = playoffSchemeTitle(v, groupCount);
   const who = 'АЛЬФА ' + v.alpha + (v.byes ? ' (сетка на ' + v.alphaSize + ', ' + v.byes + ' проходят круг без игры)' : '')
     + ' · БЕТА ' + (v.beta ? v.beta : 'нет')
     + (v.playin ? ' · стыков ' + v.playin : '');
