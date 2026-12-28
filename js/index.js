@@ -998,8 +998,10 @@ function homeServices(c, services) {
     card.appendChild(row);
   });
 
-  card.appendChild(txt('div', 'empty',
-    'Аренда добавляется при бронировании корта — ракетка или корзина мячей будут ждать на корте.'));
+  if (c.pricing.inventory && c.pricing.inventory.length) {
+    card.appendChild(txt('div', 'empty',
+      'При бронировании корта можно добавить аренду инвентаря. Он будет ждать вас на корте.'));
+  }
   return card;
 }
 

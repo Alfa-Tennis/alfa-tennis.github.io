@@ -10115,6 +10115,7 @@ function renderSettings(view) {
   c1.innerHTML = '<h2>Как настроен центр</h2>';
   view.appendChild(c1);
 
+  if (cfg.inventory.length) renderInventory(c1, cfg, owner);
   if (owner) renderSettingsForm(c1, cfg);
   else {
     [
@@ -10166,6 +10167,107 @@ function renderSettings(view) {
     + '</div><div class="t2">' + escapeHtml(me ? fmtPhone(me.phone) : '')
     + ' · ' + staffLabel(me) + '</div></div>';
   view.appendChild(c3);
+}
+
+function renderInventory(card, cfg, owner) {
+  const block = el('details', 'rent-settings');
+  const head = el('summary');
+  const title = txt('span', '', 'Аренда инвентаря');
+  const recap = el('span', 'rent-recap');
+  title.appendChild(recap);
+  head.appendChild(title);
+  block.appendChild(head);
+  card.appendChild(block);
+
+  const body = el('div', 'rent-body');
+  block.appendChild(body);
+  const preview = el('div', 'rent-preview');
+  preview.setAttribute('aria-live', 'polite');
+  const fields = cfg.inventory.map(item => {
+    const row = el('div', 'rent-line');
+    const label = el('span');
+    const rate = el('b');
+    row.append(label, rate);
+    preview.appendChild(row);
+    if (!owner) {
+      label.textContent = item.name + ' · до ' + item.max + ' шт. на бронь';
+      rate.textContent = money(item.pricePerHour) + ' / час';
+      return;
+    }
+
+    const grid = el('div', 'rent-fields');
+    const name = textField(grid, 'Название', item.name);
+    const price = numField(grid, 'Цена, ₽/час', item.pricePerHour);
+    const max = numField(grid, 'Макс. на бронь', item.max);
+    name.maxLength = 60;
+    price.min = 0; price.max = 100000;
+    max.min = 1; max.max = 99;
+    [name, price, max].forEach(input => { input.required = true; });
+    body.appendChild(grid);
+    return { name, price, max, label, rate };
+  });
+  if (owner) body.appendChild(txt('div', 'rent-caption', 'Как увидит клиент на главной в разделе «Услуги»'));
+  body.appendChild(preview);
+
+  function summary() {
+    recap.textContent = cfg.inventory.map(item => item.name + ' · ' + money(item.pricePerHour) + ' / час').join('   /   ');
+  }
+  summary();
+  if (!owner) return;
+
+  function update() {
+    let changed = false;
+    fields.forEach(({ name, price, max, label, rate }, i) => {
+      const item = cfg.inventory[i];
+      const value = name.value.trim();
+      name.setCustomValidity(!value || /[<>\x00-\x1f]/.test(value)
+        ? 'Укажите название без угловых скобок и служебных символов.' : '');
+      label.textContent = value ? value + ' в аренду' : '—';
+      rate.textContent = price.validity.valid ? money(price.valueAsNumber) + ' / час' : '—';
+      if (value !== item.name || price.valueAsNumber !== item.pricePerHour || max.valueAsNumber !== item.max) changed = true;
+    });
+    if (changed) recap.textContent = 'Есть несохранённые изменения';
+    else summary();
+  }
+  body.addEventListener('input', update);
+  update();
+
+  function close() {
+    fields.forEach(({ name, price, max }, i) => {
+      const item = cfg.inventory[i];
+      name.value = item.name;
+      price.value = item.pricePerHour;
+      max.value = item.max;
+    });
+    update();
+    block.open = false;
+    head.focus();
+  }
+
+  const acts = el('div', 'acts');
+  const save = btn('Сохранить аренду', 'btn sm', async () => {
+    const inputs = body.querySelectorAll('input, button');
+    for (const input of inputs) if (!input.reportValidity()) return;
+    const inventory = fields.map(({ name, price, max }, i) => ({
+      id: cfg.inventory[i].id, name: name.value.trim(), pricePerHour: price.valueAsNumber, max: max.valueAsNumber,
+    }));
+    inputs.forEach(input => { input.disabled = true; });
+    try {
+      // Общий reload() стёр бы несохранённые часы работы и цены корта.
+      const res = await api('adminUpdateConfig', { patch: { pricing: { inventory } } });
+      if (!Array.isArray(res.inventory)) { toast('Обновите страницу и проверьте цены аренды.'); return; }
+      cfg.inventory = res.inventory;
+      close();
+      toast('Аренда сохранена');
+    } catch (e) {
+      if (e.code === 'unauthorized' || e.code === 'token-revoked') { logout(); return; }
+      toast(errorText(e.code), 4000);
+    } finally {
+      inputs.forEach(input => { input.disabled = false; });
+    }
+  });
+  acts.append(save, btn('Отмена', 'btn sm sec', close));
+  body.appendChild(acts);
 }
 
 // Витрина главной: телефон, адрес, чипы под шапкой и ссылки. Всё это

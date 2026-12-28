@@ -298,6 +298,36 @@ a.btn.sec:visited { color: var(--ink); }
 /* Аренда в форме записи: позиции рядом, а не столбиком — их обычно
    две-три, и форма и так длинная. */
 .inv-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 0 10px; }
+
+.rent-settings { margin-bottom: 14px; border: 1px solid var(--accent-line); border-radius: 10px; }
+.rent-settings summary { display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 11px 13px; border-radius: 9px; background: var(--accent-tint); color: var(--accent-dark);
+  cursor: pointer; font-weight: 600; list-style: none; overflow-wrap: anywhere; }
+.rent-settings summary::-webkit-details-marker { display: none; }
+.rent-settings summary::after { content: ''; width: 7px; height: 7px; flex: none; margin: 0 5px 4px 0;
+  border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.rent-settings[open] summary { border-radius: 9px 9px 0 0; }
+.rent-settings[open] summary::after { transform: rotate(225deg); margin: 4px 5px 0 0; }
+.rent-recap { display: block; margin-top: 3px; color: var(--ink-soft); font-size: 13px; font-weight: 400; }
+.rent-settings[open] .rent-recap { display: none; }
+.rent-body { padding: 13px 14px 14px; }
+.rent-fields { display: grid; grid-template-columns: minmax(0, 1.9fr) minmax(100px, 1fr) minmax(121px, 1.1fr);
+  gap: 10px; align-items: end; }
+.rent-fields .field { min-width: 0; }
+.rent-caption { margin: 8px 0 6px; font-size: 13px; color: var(--ink-soft); }
+.rent-line { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap;
+  gap: 2px 10px; padding: 7px 1px; border-bottom: 1px dashed var(--line); overflow-wrap: anywhere; }
+.rent-line b { margin-left: auto; white-space: nowrap; }
+.rent-body .acts { margin-top: 15px; }
+@media (max-width: 560px) {
+  .rent-body { padding: 10px; }
+  .rent-fields { grid-template-columns: 1fr 1fr; gap: 0 8px; }
+  .rent-fields .field:first-child { grid-column: 1 / -1; }
+  .rent-fields + .rent-fields { padding-top: 12px; margin-top: 4px; border-top: 1px solid var(--line); }
+  .rent-fields input { font-size: 16px; }
+  .rent-line { font-size: 14px; }
+  .rent-body .btn { flex-grow: 1; min-height: 44px; }
+}
 /* Раздельная оплата: способ, сумма и «остаток сюда» одной строкой.
    Счёт внизу краснеет при переборе и зеленеет, когда сошлось, — у стойки
    на него смотрят, а не пересчитывают в уме. */
