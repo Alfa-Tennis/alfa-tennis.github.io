@@ -1,0 +1,96 @@
+/* Шапка остаётся отдельным слоем, снег проходит за логотипом и текстом. */
+.winter .hero, .winter .topbar, .winter .login { position: relative; isolation: isolate; }
+.winter .hero { padding-top: 60px; }
+.winter .topbar { padding-top: 44px; }
+.winter .login { padding-top: 60px; }
+.winter-header, .winter-edge {
+  pointer-events: none;
+  user-select: none;
+  overflow: hidden;
+  z-index: -1;
+  color: #fff;
+  --fall: 360px;
+}
+.winter-header { position: absolute; inset: 0; --tile: 480px 64px; }
+.winter-header::before, .winter-header::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 64px;
+  background: var(--spruce) repeat-x center top / var(--tile);
+}
+.winter-header::after {
+  background-image: var(--lamps);
+  animation: winter-glow 4.2s ease-in-out infinite alternate;
+}
+.topbar .winter-header { --tile: 360px 48px; --fall: 220px; }
+.winter .login .winter-header, .winter-edge { --fall: calc(100vh + 42px); }
+
+/* Ширина полей соответствует max-width содержимого каждой страницы.
+   На узком экране снег остаётся только в шапке. */
+.winter-edge {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  width: max(0px, (100% - 920px) / 2);
+  color: #83a6ca;
+}
+.winter-left { left: 0; }
+.winter-right { right: 0; }
+#app .winter-edge { width: max(0px, (100% - 1080px) / 2); }
+.winter-header span, .winter-edge span {
+  position: absolute;
+  top: -20px;
+  font: 14px/1 "Segoe UI Symbol", sans-serif;
+  animation: winter-snow var(--period) linear infinite;
+  animation-delay: calc(var(--period) * var(--phase));
+}
+.winter-crystal::before { content: "❄︎"; }
+.winter-header span:not(.winter-crystal), .winter-edge span:not(.winter-crystal) {
+  width: 3px;
+  height: 3px;
+  background: currentColor;
+  border-radius: 50%;
+}
+.winter-header span:not(.winter-crystal):nth-child(5n), .winter-edge span:not(.winter-crystal):nth-child(5n) {
+  width: 2px;
+  height: 2px;
+}
+.winter-header span:nth-child(even), .winter-edge span:nth-child(even) { --drift: -14px; }
+@keyframes winter-snow {
+  from { transform: translate(0, 0) rotate(0); }
+  45% { transform: translate(var(--drift, 16px), calc(var(--fall) * .45)) rotate(60deg); }
+  to { transform: translate(0, var(--fall)) rotate(140deg); }
+}
+@keyframes winter-glow {
+  from { opacity: .1; }
+  to { opacity: .94; }
+}
+@media (max-width: 920px) {
+  .winter-edge { display: none; }
+}
+@media (max-width: 1080px) {
+  #app .winter-edge { display: none; }
+}
+@media (max-width: 560px) {
+  .winter .hero { padding-top: 49px; }
+  .winter-header { --tile: 384px 51px; }
+  .winter-header span:nth-child(even) { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  /* Сохраняем медленное падение без раскачивания, вращения и мерцания. */
+  .winter-header span, .winter-edge span {
+    animation-name: winter-quiet;
+    animation-duration: calc(var(--period) * 2);
+    animation-delay: calc(var(--period) * var(--phase) * 2);
+  }
+  .winter-header::after { animation: none; opacity: .55; }
+}
+@keyframes winter-quiet {
+  from { transform: translateY(0); }
+  to { transform: translateY(var(--fall)); }
+}
+@media print {
+  .winter-header, .winter-edge { display: none; }
+  .winter .hero { padding-top: 20px; }
+}
