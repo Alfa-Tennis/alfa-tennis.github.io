@@ -40,7 +40,7 @@ const READ_ONLY = new Set([
   // до всего остального.
   'me',
   'adminBootstrap', 'adminDay', 'adminWeek', 'adminReview', 'adminStats',
-  'adminSettings', 'adminLedger', 'adminOpenPlayWeek', 'listClients',
+  'adminSettings', 'adminLedger', 'adminOpenPlayWeek', 'listClients', 'adminCheckSchedule',
   'listStaff', 'listEvents', 'listCatalog', 'listRequests', 'listNews',
   'health', 'getConfig',
 ]);
@@ -107,6 +107,10 @@ async function api(action, payload) {
 }
 
 const ERRORS = {
+  'invalid-schedule': 'Проверьте дни, интервалы и привязку к клиенту.',
+  'schedule-stale': 'Расписание изменилось. Обновите список перед повторной правкой.',
+  'schedule-started': 'Сегодня это занятие уже началось. Выберите дату начала с завтрашнего дня.',
+  'no-occurrence': 'В выбранном периоде нет такого дня недели. Измените даты.',
   'forbidden': 'Не хватает прав. Войдите под учётной записью администратора.',
   'unauthorized': 'Нужно войти заново.',
   'token-revoked': 'Нужно войти заново.',
@@ -4275,24 +4279,71 @@ async function resetPassword(c) {
 // Вкладка: Постоянные брони
 // ============================================================
 
-// Порядок серии в списке: по первому её дню недели, считая с
-// понедельника. Раньше сортировали по полю weekday — у серии на «вт и чт»
-// оно хранит только первый день по номеру Date.getUTCDay(), и группа на
-// «вс и ср» уезжала в начало списка.
-function seriesFirstDay(s) {
-  let best = 99;
-  seriesDays(s).forEach(d => {
-    const i = WD_ORDER.indexOf(d);
-    if (i !== -1 && i < best) best = i;
+function scheduleRefs(rows) { return rows.map(({ id, revision }) => ({ id, revision })); }
+function periodLabel(s) { return 'с ' + shortDate(s.from) + (s.to ? ' по ' + shortDate(s.to) : ' · бессрочно'); }
+function cardKey(s) { return (s.scheduleId || s.id) + (s.to && s.to < todayIso() || s.active === false ? '/past' : ''); }
+function groupedSchedules(list) {
+  const groups = new Map();
+  list.forEach(s => {
+    const key = cardKey(s);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(s);
   });
-  return best;
+  return groups;
+}
+function activeSchedules() {
+  const today = todayIso();
+  return [...groupedSchedules(db.series.filter(s => s.active !== false && (!s.to || s.to >= today))).values()];
+}
+function sameTitle(a, b) {
+  const norm = x => x.toLowerCase().trim().replace(/\s+/g, ' ');
+  return norm(a) === norm(b);
+}
+function canJoin(a, b) {
+  return cardKey(a[0]) !== cardKey(b[0]) && (a[0].clientId || null) === (b[0].clientId || null)
+    && !!a[0].forTournaments === !!b[0].forTournaments;
+}
+function scheduleSummary(rows) {
+  return rows.map(s => s.title + ' · ' + seriesDays(s).map(d => WD_SHORT[d]).join(', ')
+    + ' ' + fmtRange(s.start, s.end) + ' · ' + courtName(s.courtId)).join(' / ');
+}
+function openJoinSchedules(rows) {
+  const body = el('div');
+  body.append(txt('h3', '', 'Объединить расписания'), txt('p', '', scheduleSummary(rows)),
+    txt('div', 'm-sub', 'Выберите карточки с той же привязкой к клиенту. Время, корты, сроки, отмены и переносы сохранятся.'));
+  const selected = new Set();
+  const confirm = btn('Продолжить', 'btn', () => {
+    const sources = [...rows, ...[...selected].flat()];
+    const review = el('div');
+    review.appendChild(txt('h3', '', 'Объединить в одну карточку?'));
+    sources.forEach(s => review.appendChild(txt('div', 'item', scheduleSummary([s]) + ' · ' + periodLabel(s))));
+    const acts = el('div', 'm-acts');
+    acts.append(btn('Назад', 'btn sec', () => showModal(body)), btn('Подтвердить объединение', 'btn', async () => {
+      if (await act(() => api('adminMergeSchedule', { sources: scheduleRefs(sources), confirm: true }),
+        'Расписания объединены')) closeModal();
+    }));
+    review.appendChild(acts);
+    showModal(review);
+  });
+  confirm.disabled = true;
+  const match = g => g.some(s => rows.some(x => sameTitle(s.title, x.title)));
+  activeSchedules().filter(g => canJoin(rows, g)).sort((a, b) => Number(match(b)) - Number(match(a))).forEach(g => {
+    body.appendChild(check(scheduleSummary(g), false, checked => {
+      if (checked) selected.add(g); else selected.delete(g);
+      confirm.disabled = !selected.size;
+    }, (match(g) ? 'Совпадает название · ' : '') + g.map(periodLabel).join(', ')));
+  });
+  const acts = el('div', 'm-acts');
+  acts.append(btn('Отмена', 'btn sec', closeModal), confirm);
+  body.appendChild(acts);
+  showModal(body);
 }
 
 function renderSeries(view) {
   const today = todayIso();
   const all = db.series.slice();
   const active = all.filter(s => !(!!(s.to && s.to < today) || s.active === false));
-  const endedCount = all.length - active.length;
+  const endedCount = groupedSchedules(all).size - groupedSchedules(active).size;
 
   // Фильтры чисто страничные: серии уже пришли в склейке целиком, и
   // ходить за ними на сервер ради выбора дня незачем.
@@ -4310,10 +4361,15 @@ function renderSeries(view) {
     if (!cl) return false;
     if (cl.name.toLowerCase().indexOf(query) !== -1) return true;
     return !!digits && String(cl.phone).indexOf(digits) !== -1;
-  }).sort((a, b) => (seriesFirstDay(a) - seriesFirstDay(b)) || a.start.localeCompare(b.start));
+  });
 
   const card = el('div', 'card');
   card.innerHTML = '<h2>Постоянные брони <span class="sub">повторяются каждую неделю</span></h2>';
+  const toolbar = el('div', 'acts weekly-toolbar');
+  toolbar.append(btn('По тренерам', 'btn sm' + (state.byDay ? ' sec' : ''), () => { state.byDay = false; render(); }),
+    btn('По дням недели', 'btn sm' + (state.byDay ? '' : ' sec'), () => { state.byDay = true; render(); }),
+    btn('Завести постоянную бронь', 'btn sm', () => openSeriesForm()));
+  card.appendChild(toolbar);
 
   // Навигация: к десятку постоянных броней список ещё читается глазами,
   // к сорока — уже нет, а именно столько их набирается за сезон.
@@ -4373,90 +4429,78 @@ function renderSeries(view) {
   if (!all.length) card.appendChild(txt('div', 'empty', 'Постоянных броней нет.'));
   else if (!visible.length) card.appendChild(txt('div', 'empty', 'Под этот фильтр ничего не подходит.'));
 
-  let lastDay = null;
-  visible.forEach(s => {
-      // Заголовок дня недели — чтобы длинный список читался сверху вниз,
-      // а не выискивался глазами. Серия на нескольких днях стоит под
-      // первым из них: её расписание всё равно написано в карточке.
-      const first = seriesFirstDay(s);
-      if (state.seriesDay == null && first !== lastDay) {
-        lastDay = first;
-        const h = txt('div', 't2', WD_FULL[WD_ORDER[first]].toUpperCase());
-        h.style.cssText = 'margin:14px 0 2px;letter-spacing:.5px;color:var(--muted)';
-        card.appendChild(h);
-      }
-
+  const sorted = visible.flatMap(s => seriesDays(s).filter(d => state.seriesDay == null || d === state.seriesDay)
+    .map(day => ({ s, day }))).sort((a, b) => WD_ORDER.indexOf(a.day) - WD_ORDER.indexOf(b.day)
+      || a.s.start.localeCompare(b.s.start));
+  const groups = groupedSchedules(state.seriesEnded ? all : active);
+  const joinable = activeSchedules();
+  const items = new Map();
+  let lastDay;
+  for (const { s, day } of sorted) {
+    const ended = !active.includes(s);
+    const key = cardKey(s);
+    const rows = groups.get(key);
+    const id = state.byDay ? s.id + '/' + day : key;
+    if (state.byDay && day !== lastDay) {
+      card.appendChild(txt('h3', 'weekly-day', WD_FULL[day]));
+      lastDay = day;
+    }
+    if (!items.has(id)) {
+      const it = el('div', 'item weekly-card' + (ended ? ' past' : ''));
+      const heading = el('div', 'weekly-title');
+      heading.appendChild(txt('div', 't1', [...new Set(rows.map(x => x.title))].join(' / ')));
+      if (s.forTournaments) heading.appendChild(txt('span', 'pill grey', 'Резерв под турниры'));
+      if (ended) heading.appendChild(txt('span', 'pill grey', 'Завершена'));
       const cl = clientById(s.clientId);
-      const ended = !!(s.to && s.to < today) || s.active === false;
-      const it = el('div', 'item');
-      it.innerHTML = '<div class="t1">' + escapeHtml(s.title)
-        + (s.forTournaments ? ' <span class="pill grey">резерв под турниры</span>' : '')
-        + (s.courtLocked ? ' <span class="pill wait">' + LOCK_MARK + ' корт выбран клиентом</span>' : '')
-        + (ended ? ' <span class="pill grey">завершена</span>' : '') + '</div>'
-        + '<div class="t2">' + seriesSchedule(s, true) + ', ' + escapeHtml(fmtRange(s.start, s.end))
-        + ' · ' + escapeHtml(courtName(s.courtId))
-        + ' · с ' + shortDate(s.from) + (s.to ? ' по ' + shortDate(s.to) : ', бессрочно')
-        + (cl ? ' · ' + escapeHtml(fmtPhone(cl.phone)) : '') + '</div>';
-
-      const upcoming = nextOccurrences(s, 3);
-      if (upcoming.length) {
-        it.appendChild(txt('div', 't2', 'Ближайшие: ' + upcoming.map(shortDate).join(', ')));
+      if (cl) heading.appendChild(txt('span', 't2', fmtPhone(cl.phone)));
+      const lines = el('div', 'weekly-summary');
+      it.append(heading, lines);
+      const displayed = state.byDay ? [s] : rows.filter(x => visible.includes(x));
+      const upcoming = displayed.flatMap(x => nextOccurrences(x, 3, state.byDay ? day : state.seriesDay)
+        .map(date => ({ date, ...seriesSlotOn(x, date) })))
+        .sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start)).slice(0, 3);
+      if (upcoming.length) it.appendChild(txt('div', 't2', 'Ближайшие занятия · '
+        + upcoming.map(x => shortDate(x.date) + ' в ' + fmtTime(x.start)).join(', ')));
+      if (!ended) {
+        const acts = el('div', 'acts');
+        if (!s.forTournaments) acts.appendChild(colorPicker(rows));
+        const partial = rows.length > 1 && (state.byDay || displayed.length < rows.length);
+        acts.append(btn(partial ? 'Изменить расписание' : 'Изменить', 'btn sm sec', () => openSeriesForm(rows)),
+          btn((rows.every(x => x.from > today) ? 'Удалить' : 'Завершить') + (partial ? ' всё расписание' : ''),
+            'btn sm sec', () => openEndSchedule(rows)));
+        if (joinable.some(g => canJoin(rows, g))) {
+          acts.appendChild(btn('Объединить…', 'btn sm sec', () => openJoinSchedules(rows)));
+        }
+        it.appendChild(acts);
       }
-
-      // Снятые занятия — не справка, а список того, что можно вернуть:
-      // группа отменилась на неделю, потом передумала.
-      const skips = (s.skipDates || []).filter(d => d >= today);
-      if (skips.length) {
-        const row = el('div', 'acts');
-        row.appendChild(txt('span', 't2', 'Снятые занятия:'));
-        skips.slice(0, 6).forEach(d => {
-          row.appendChild(btn(shortDate(d) + ' — вернуть', 'btn sm sec',
-            () => act(() => api('adminSkipSeries', { seriesId: s.id, date: d, skip: false }),
-              'Занятие вернулось в расписание')));
-        });
-        it.appendChild(row);
-      }
-
-      // Поправленные занятия — рядом со снятыми и по той же логике:
-      // видно, что именно расходится с обычным расписанием, и одним
-      // нажатием возвращается назад.
-      const moves = (s.moves || []).filter(m => m && m.date >= today);
-      if (moves.length) {
-        const row = el('div', 'acts');
-        row.appendChild(txt('span', 't2', 'Поправленные занятия:'));
-        moves.slice(0, 6).forEach(m => {
-          const where = m.courtId != null && m.courtId !== s.courtId ? ', ' + courtName(m.courtId) : '';
-          row.appendChild(btn(shortDate(m.date) + ' ' + fmtRange(m.start, m.end) + where + ' — вернуть',
-            'btn sm sec',
-            () => act(() => api('adminMoveSeriesOccurrence', { seriesId: s.id, date: m.date, reset: true }),
-              'Занятие вернулось к обычному времени')));
-        });
-        it.appendChild(row);
-      }
-
-      // У резерва цвет закреплён: серый и значит «под турниры».
-      if (!s.forTournaments) it.appendChild(colorPicker(s));
-
-      const acts = el('div', 'acts');
-      acts.appendChild(btn('Изменить', 'btn sm sec', () => openSeriesForm(s)));
-      if (!ended) acts.appendChild(btn('Завершить', 'btn sm sec', () => openEndSeries(s)));
-      // Удаление сервер разрешает только до первого занятия: стереть
-      // начавшуюся серию значило бы освободить задним числом дни, в
-      // которые корт был занят. Кнопку и не показываем.
-      if (s.from > today) {
-        acts.appendChild(btn('Удалить', 'btn sm danger', () => confirmDelete(
-          'Удалить постоянную бронь?', s.title,
-          'Она ещё ни разу не проводилась, поэтому удаляется целиком и без следа.',
-          () => act(() => api('adminDeleteSeries', { seriesId: s.id }), 'Постоянная бронь удалена'))));
-      }
-      it.appendChild(acts);
-
+      items.set(id, lines);
       card.appendChild(it);
+    }
+    const block = el('div', 'weekly-entry');
+    const label = el('div', 'weekly-description');
+    const summary = items.get(id);
+    if (summary.dataset.day !== String(day)) {
+      label.appendChild(txt('b', 'weekly-wd', WD_SHORT[day]));
+      summary.dataset.day = String(day);
+    } else block.classList.add('weekly-more');
+    label.append(txt('b', '', fmtRange(s.start, s.end)),
+      txt('span', '', courtName(s.courtId) + (s.courtLocked ? ' ' + LOCK_MARK : '')),
+      txt('span', 't2', periodLabel(s)));
+    const color = db.seriesColors.find(c => c.id === (s.color || 'grass'));
+    if (color?.label) label.appendChild(txt('span', 't2', color.label));
+    block.appendChild(label);
+    const relevant = d => d >= today && weekday(d) === day && d >= s.from && (!s.to || d <= s.to);
+    (s.skipDates || []).filter(relevant).forEach(d => {
+      block.appendChild(btn('Снято ' + shortDate(d) + ' в ' + fmtTime(s.start) + ' · Вернуть', 'btn sm sec', () =>
+        act(() => api('adminSkipSeries', { seriesId: s.id, date: d, skip: false }), 'Занятие возвращено')));
     });
-
-  const add = el('div', 'acts');
-  add.appendChild(btn('Завести постоянную бронь', 'btn sm', () => openSeriesForm(null)));
-  card.appendChild(add);
+    (s.moves || []).filter(m => relevant(m.date)).forEach(m => {
+      block.appendChild(btn(shortDate(m.date) + ' · ' + fmtRange(m.start, m.end) + ' · ' + courtName(m.courtId || s.courtId)
+        + ' · Вернуть как обычно', 'btn sm sec', () =>
+        act(() => api('adminMoveSeriesOccurrence', { seriesId: s.id, date: m.date, reset: true }), 'Изменение отменено')));
+    });
+    summary.appendChild(block);
+  }
   view.appendChild(card);
 
   view.appendChild(renderSeriesLegend());
@@ -4544,175 +4588,273 @@ function renderSeriesLegend() {
 
 // Одна форма и на заведение, и на правку: поля те же, а два окна
 // разойдутся при первой доработке.
-function openSeriesForm(existing) {
-  const body = el('div');
-  body.innerHTML = '<h3>' + (existing ? 'Правка постоянной брони' : 'Новая постоянная бронь') + '</h3>'
-    + '<div class="m-sub">Повторяется каждую неделю и держит корт наравне с обычной бронью.</div>';
-
-  const title = document.createElement('input');
-  title.value = existing ? existing.title : '';
-  title.placeholder = 'Например: группа Петрова';
-  wrapField(body, 'Название', title);
-
-  // Резерв держит время под будущий турнир и уступает ему сам. У него
-  // нет ни клиента, ни своего цвета: время держит клуб, а серый на сетке
-  // и значит «под турниры». Поэтому при отметке эти поля прячутся.
-  const reserve = { on: !!(existing && existing.forTournaments) };
-  body.appendChild(check('Резерв под турниры', reserve.on, v => { reserve.on = v; syncReserve(); },
-    'Время держится, пока турнир не заведён. Турнир на это время встаёт сам, без снятия брони; '
-    + 'удалили турнир — резерв вернулся. Цвет — серый.'));
-
-  // «Любой» стоит первым и по умолчанию: администратору обычно всё
-  // равно, на каком из двух одинаковых кортов стоит группа, — важно,
-  // чтобы время было свободно. Корт при этом выбирается один раз, при
-  // заведении, и дальше не меняется: занятие, прыгающее между кортами
-  // от недели к неделе, не объяснить ни клиенту, ни себе.
-  const court = document.createElement('select');
-  court.appendChild(opt('', 'Любой свободный'));
-  db.courts.forEach(c => court.appendChild(opt(String(c.id), c.name)));
-  court.value = existing ? String(existing.courtId) : '';
-  wrapField(body, 'Корт', court);
-
-  // Отметка имеет смысл только при выбранном корте: «любой свободный» и
-  // «важен именно этот» друг другу противоречат.
-  const locked = { on: !!(existing && existing.courtLocked) };
-  const lockBox = check('Корт выбран клиентом', locked.on, v => { locked.on = v; },
-    'Занятие не предложат переложить на соседний корт, в сетке у него будет ' + LOCK_MARK + '.');
-  body.appendChild(lockBox);
-  const syncLock = () => { lockBox.hidden = court.value === '' || reserve.on; };
-  court.addEventListener('change', syncLock);
-
-  // Дней может быть несколько: одна группа ходит и во вторник, и в
-  // четверг, и это одна договорённость — заводить под неё две почти
-  // одинаковые карточки владельцу приходилось руками.
-  const days = new Set(existing ? seriesDays(existing) : [weekday(todayIso())]);
-  const wdField = el('div', 'field');
-  wdField.innerHTML = '<span>Дни недели — можно выбрать несколько</span>';
-  const wdRow = el('div', 'acts');
-  WD_ORDER.forEach(i => {
-    const b = btn(WD_SHORT[i], days.has(i) ? 'btn sm' : 'btn sm sec', () => {
-      if (days.has(i)) days.delete(i); else days.add(i);
-      b.className = days.has(i) ? 'btn sm' : 'btn sm sec';
-    });
-    wdRow.appendChild(b);
+function openSeriesForm(rows = []) {
+  const existing = rows[0], today = todayIso();
+  const started = rows.some(s => s.from <= today);
+  const mixedEnds = rows.some(s => s.to !== existing.to);
+  const mixedTitles = rows.some(s => s.title !== existing.title);
+  const mixedColors = rows.some(s => s.color !== existing.color);
+  const body = el('div', 'weekly-form');
+  body.appendChild(txt('h3', '', existing ? 'Изменить расписание' : 'Новая постоянная бронь'));
+  body.appendChild(txt('div', 'm-sub', 'Выберите дни недели. Для второго занятия в тот же день нажмите «＋».'));
+  const title = textField(body, 'Название', existing?.title || '');
+  title.maxLength = 60;
+  title.placeholder = 'Например, группа Петрова';
+  const similar = el('div');
+  body.appendChild(similar);
+  if (!existing) title.addEventListener('input', () => {
+    similar.replaceChildren();
+    const found = activeSchedules().filter(group => group.some(s => sameTitle(s.title, title.value)));
+    found.forEach(group => similar.appendChild(btn('Уже есть ' + scheduleSummary(group) + ' · Открыть', 'btn sm sec',
+      () => openSeriesForm(group))));
   });
-  wdField.appendChild(wdRow);
-  body.appendChild(wdField);
-
-  const start = document.createElement('select');
-  startTimes().forEach(t => start.appendChild(opt(t, fmtTime(t))));
-  start.value = existing ? existing.start : '19:00';
-  wrapField(body, 'Начало', start);
-
-  const end = document.createElement('select');
-  wrapField(body, 'Окончание', end);
-  // Желаемое окончание приходит доводом, а не читается из поля: у пустого
-  // списка значение не выставляется, и правка серии молча укорачивала бы
-  // её до часа.
-  const fillEnds = (want) => {
-    const from = timeToMinutes(start.value) + db.config.slotStep;
-    const close = timeToMinutes(db.config.closeTime);
-    const keep = want || end.value;
-    end.innerHTML = '';
-    for (let m = from; m <= close; m += db.config.slotStep) {
-      end.appendChild(opt(minutesToTime(m), fmtTime(minutesToTime(m))));
+  const dates = el('div', 'weekly-dates');
+  body.appendChild(dates);
+  const from = document.createElement('input'), to = document.createElement('input');
+  from.type = to.type = 'date';
+  from.min = today;
+  from.value = started ? addDays(today, 1) : rows.map(s => s.from).sort()[0] || today;
+  to.value = mixedEnds ? '' : existing?.to || '';
+  wrapField(dates, started ? 'Применить изменения с' : 'Начиная с', from);
+  wrapField(dates, mixedEnds ? 'По (разные сроки)' : 'По (необязательно)', to);
+  if (started) body.appendChild(txt('div', 'weekly-hint', 'До выбранной даты сохраняется прежнее расписание. Завершить отдельное занятие можно кнопкой «×».'));
+  let keepEnds = mixedEnds;
+  if (mixedEnds) body.appendChild(check('Сохранить сроки каждой строки', true, checked => {
+    keepEnds = checked; to.disabled = checked; queueCheck();
+  }));
+  to.disabled = keepEnds;
+  const tabs = el('div', 'weekly-tabs'), list = el('div', 'weekly-lines');
+  const reserve = { on: !!existing?.forTournaments };
+  const draft = [];
+  const remembered = new Map();
+  function addLine(day, source, copy) {
+    const line = { weekday: day, source: source?.id, start: copy?.start || source?.start || '19:00',
+      end: copy?.end || source?.end || '20:00', courtId: source?.courtId ?? null,
+      courtLocked: !!source?.courtLocked };
+    if (!source && !copy && !startTimes().includes(line.start)) {
+      line.start = startTimes()[0];
+      line.end = minutesToTime(timeToMinutes(line.start) + db.config.slotStep);
     }
-    end.value = keep && timeToMinutes(keep) >= from ? keep
-      : minutesToTime(Math.min(from + 60 - db.config.slotStep, close));
-  };
-  fillEnds(existing ? existing.end : null);
-  start.addEventListener('change', () => fillEnds());
-
-  const from = document.createElement('input');
-  from.type = 'date';
-  from.value = existing ? existing.from : todayIso();
-  wrapField(body, 'Начиная с', from);
-
-  const to = document.createElement('input');
-  to.type = 'date';
-  to.value = existing && existing.to ? existing.to : '';
-  wrapField(body, 'По — пусто значит бессрочно', to);
-
+    draft.push(line);
+    return line;
+  }
+  rows.forEach(s => seriesDays(s).forEach(d => addLine(d, s)));
+  // После объединения порядок записей в файле может отличаться от времени занятий.
+  draft.sort((a, b) => a.start.localeCompare(b.start));
+  if (!existing) {
+    const first = addLine(weekday(today));
+    if (stamp(today, first.start) <= Date.now()) from.value = addDays(today, 1);
+  }
+  const copyTime = btn('', 'btn sm sec weekly-copy', () => {
+    const first = draft[0];
+    draft.forEach(l => {
+      if (draft.filter(x => x.weekday === l.weekday).length === 1) {
+        l.start = first.start; l.end = first.end;
+      }
+    });
+    draw();
+  });
+  body.append(tabs, list, copyTime);
+  const result = el('div', 'weekly-status');
+  result.setAttribute('role', 'status');
+  body.appendChild(result);
   const clientBox = el('div');
-  body.appendChild(clientBox);
-  const picked = clientPicker(clientBox, existing ? existing.clientId : null);
-
-  // Цвет выбирается здесь же, а не только у заведённой брони: в сетке
-  // цвет — это способ отличить детскую группу от тренерского времени
-  // взглядом, и назначать его отдельным заходом после создания глупо.
-  // Быстрый выбор в списке при этом остался — там он меняется одним
-  // нажатием, без формы.
-  const chosenColor = { id: existing && existing.color ? existing.color : 'grass' };
+  const picked = clientPicker(clientBox, existing?.clientId, { onChange: () => queueCheck() });
   const colorField = el('div', 'field');
-  colorField.innerHTML = '<span>Цвет в сетке</span>';
+  let color = existing?.color || 'grass', keepColors = mixedColors;
+  colorField.appendChild(txt('span', '', mixedColors ? 'Разные цвета · выберите цвет для всех, если нужно' : 'Цвет в сетке'));
   const swatches = el('div', 'swatches');
   (db.seriesColors || []).forEach(c => {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = 'swatch c-' + c.id + (chosenColor.id === c.id ? ' on' : '');
-    b.title = colorTitle(c);
-    b.addEventListener('click', () => {
-      chosenColor.id = c.id;
-      [...swatches.children].forEach(x => x.classList.remove('on'));
-      b.classList.add('on');
+    const b = btn('', 'swatch c-' + c.id + (!keepColors && color === c.id ? ' on' : ''), () => {
+      color = c.id; keepColors = false;
+      [...swatches.children].forEach(x => x.classList.toggle('on', x === b));
     });
+    b.title = colorTitle(c);
+    b.setAttribute('aria-label', b.title);
     swatches.appendChild(b);
   });
   colorField.appendChild(swatches);
-  body.appendChild(colorField);
+  body.append(check('Резерв под турниры', reserve.on, checked => {
+    reserve.on = checked; clientBox.hidden = colorField.hidden = checked; draw();
+  }, 'Уступает турниру весь интервал, открытой тренировке — её время.'), clientBox, colorField);
+  clientBox.hidden = colorField.hidden = reserve.on;
 
-  function syncReserve() {
-    clientBox.hidden = reserve.on;
-    colorField.hidden = reserve.on;
-    syncLock();
+  let timer, request = 0, saving = false;
+  const actions = el('div', 'm-acts weekly-footer');
+  const save = btn('Сохранить', 'btn', () => verify(true));
+  const footerNote = txt('span', '', '');
+  actions.append(footerNote, btn('Отмена', 'btn sec', closeModal), save);
+  body.appendChild(actions);
+  function queueCheck() {
+    clearTimeout(timer);
+    request++;
+    result.textContent = 'Проверяем занятость…';
+    footerNote.textContent = '';
+    result.className = 'weekly-status';
+    list.querySelectorAll('.weekly-line').forEach(x => x.classList.remove('invalid'));
+    list.querySelectorAll('.weekly-error').forEach(x => x.replaceChildren());
+    timer = setTimeout(() => verify(false), 420);
   }
-  syncReserve();
+  function draw() {
+    tabs.replaceChildren(); list.replaceChildren();
+    draft.sort((a, b) => WD_ORDER.indexOf(a.weekday) - WD_ORDER.indexOf(b.weekday));
+    WD_ORDER.forEach(day => {
+      const current = draft.filter(l => l.weekday === day);
+      const toggle = btn(WD_SHORT[day], 'btn sm' + (current.length ? '' : ' sec'), () => {
+        if (current.length) {
+          remembered.set(day, current);
+          current.forEach(l => draft.splice(draft.indexOf(l), 1));
+        } else if (remembered.has(day)) draft.push(...remembered.get(day));
+        else addLine(day, null, draft[draft.length - 1]);
+        draw();
+      });
+      toggle.setAttribute('aria-pressed', String(!!current.length));
+      tabs.appendChild(toggle);
+      if (!current.length) return;
+      const group = el('div', 'weekly-group');
+      const head = el('div', 'weekly-head');
+      const plus = btn('＋', 'btn sm sec', () => {
+        const last = current[current.length - 1];
+        const next = addLine(day, null, last);
+        const end = timeToMinutes(last.end);
+        if (end < timeToMinutes(db.config.closeTime)) {
+          next.start = last.end;
+          next.end = minutesToTime(Math.min(end + 60, timeToMinutes(db.config.closeTime)));
+        }
+        draw();
+      });
+      plus.title = 'Добавить занятие · ' + WD_SHORT[day];
+      plus.setAttribute('aria-label', plus.title);
+      head.append(txt('b', '', WD_FULL[day]), plus);
+      group.appendChild(head);
+      current.forEach((l, i) => group.appendChild(intervalRow(l, i, current.length)));
+      list.appendChild(group);
+    });
+    copyTime.hidden = !draft.length || !draft.some(l => l.weekday !== draft[0].weekday
+      && draft.filter(x => x.weekday === l.weekday).length === 1);
+    copyTime.textContent = draft.length ? 'Скопировать время ' + WD_SHORT[draft[0].weekday] + ' на дни с одним занятием' : '';
+    queueCheck();
+  }
 
-  const acts = el('div', 'm-acts');
-  acts.appendChild(btn('Отмена', 'btn sec', closeModal));
-  acts.appendChild(btn(existing ? 'Сохранить' : 'Завести', 'btn', async () => {
-    if (title.value.trim().length < 2) { toast('Укажите название'); return; }
-    if (!days.size) { toast('Выберите хотя бы один день недели'); return; }
+  function intervalRow(l, index, count) {
+    const line = el('div', 'weekly-line');
+    const original = rows.find(s => s.id === l.source);
+    if (original && (mixedTitles || mixedEnds || rows.some(s => s.from !== existing.from))) {
+      line.appendChild(txt('small', '', (mixedTitles ? original.title + ' · ' : '') + periodLabel(original)));
+    }
+    const remove = btn('×', 'btn sm sec', () => {
+      if (count === 1) remembered.set(l.weekday, [l]);
+      draft.splice(draft.indexOf(l), 1); draw();
+    });
+    remove.title = 'Убрать занятие · ' + WD_SHORT[l.weekday] + ' №' + (index + 1);
+    remove.setAttribute('aria-label', remove.title);
+    const grid = el('div', 'weekly-grid');
+    const start = document.createElement('select'), end = document.createElement('select');
+    const court = document.createElement('select');
+    startTimes().forEach(t => start.appendChild(opt(t, fmtTime(t))));
+    start.value = l.start;
+    function fillEnds() {
+      end.replaceChildren();
+      for (let m = timeToMinutes(l.start) + db.config.slotStep; m <= timeToMinutes(db.config.closeTime); m += db.config.slotStep) {
+        const t = minutesToTime(m);
+        end.appendChild(opt(t, fmtTime(t)));
+      }
+      end.value = l.end;
+    }
+    fillEnds();
+    start.addEventListener('change', () => {
+      const duration = timeToMinutes(l.end) - timeToMinutes(l.start);
+      l.start = start.value;
+      l.end = minutesToTime(Math.min(timeToMinutes(l.start) + duration, timeToMinutes(db.config.closeTime)));
+      fillEnds(); queueCheck();
+    });
+    end.addEventListener('change', () => { l.end = end.value; queueCheck(); });
+    court.appendChild(opt('', 'Любой'));
+    db.courts.forEach(c => court.appendChild(opt(String(c.id), c.name)));
+    court.value = l.courtId || '';
+    const lock = el('label', 'weekly-lock');
+    const cb = document.createElement('input');
+    cb.type = 'checkbox'; cb.checked = l.courtLocked;
+    cb.addEventListener('change', () => { l.courtLocked = cb.checked; });
+    lock.append(cb, ' Корт выбран клиентом');
+    lock.hidden = !l.courtId || reserve.on;
+    court.addEventListener('change', () => {
+      l.courtId = Number(court.value) || null;
+      lock.hidden = !l.courtId || reserve.on;
+      queueCheck();
+    });
+    wrapField(grid, 'Начало', start); wrapField(grid, 'Окончание', end); wrapField(grid, 'Корт', court);
+    grid.appendChild(remove);
+    line.append(grid, lock, el('div', 'weekly-error'));
+    return line;
+  }
+
+  async function verify(commit) {
+    if (saving || !body.isConnected || !body.closest('.backdrop.show')) return;
+    clearTimeout(timer);
+    const seq = ++request;
     const payload = {
-      // Пусто — «любой»: корт подберёт сервер, он же и знает занятость.
-      courtId: court.value === '' ? null : Number(court.value),
-      weekdays: WD_ORDER.filter(i => days.has(i)),
-      start: start.value, end: end.value,
-      title: title.value, from: from.value, to: to.value || null,
-      clientId: reserve.on ? null : picked.id,
-      color: reserve.on ? 'slate' : chosenColor.id,
-      forTournaments: reserve.on,
-      courtLocked: court.value !== '' && !reserve.on && locked.on,
+      sources: scheduleRefs(rows), lines: draft, from: from.value, to: to.value || null, keepEnds,
+      title: !commit && title.value.trim().length < 2 ? 'Проверка' : title.value.trim(),
+      keepTitles: mixedTitles && title.value === existing.title,
+      color, keepColors, clientId: reserve.on ? null : picked.id, forTournaments: reserve.on,
     };
-    if (existing) payload.seriesId = existing.id;
-    closeModal();
-    await saveSchedule(
-      existing ? 'adminUpdateSeries' : 'adminCreateSeries', payload,
-      existing ? 'Постоянная бронь изменена' : 'Постоянная бронь заведена');
-  }));
-  body.appendChild(acts);
-
-  showModal(body);
-  setTimeout(() => title.focus(), 50);
+    if (commit && title.value.trim().length < 2) { title.focus(); toast('Укажите название'); queueCheck(); return; }
+    if (commit) { saving = true; body.inert = true; save.textContent = 'Сохраняем…'; }
+    try {
+      if (!draft.length) throw { code: 'invalid-weekday' };
+      if (!from.value || from.value < today || (to.value && to.value < from.value)
+          || from.validity.badInput || to.validity.badInput) throw { code: 'invalid-date' };
+      await api(commit ? 'adminSaveSchedule' : 'adminCheckSchedule', payload);
+      if (seq !== request || !body.isConnected) return;
+      if (commit) {
+        closeModal(); await reload(); toast('Расписание сохранено'); return;
+      }
+      result.className = 'weekly-status good';
+      result.textContent = 'Свободно · серии проверены на весь срок, обычные брони на 60 дней от начала.';
+      footerNote.textContent = 'Нет конфликтов';
+    } catch (e) {
+      if (seq !== request || !body.isConnected) return;
+      if (e.code === 'unauthorized' || e.code === 'token-revoked') { closeModal(); logout(); return; }
+      const errors = e.data?.conflicts || [];
+      list.querySelectorAll('.weekly-error').forEach(x => x.replaceChildren());
+      list.querySelectorAll('.weekly-line').forEach((line, i) => {
+        const hits = errors.filter(x => x.index === i);
+        const invalid = hits.length > 0 || e.data?.index === i;
+        line.classList.toggle('invalid', invalid);
+        if (!invalid) return;
+        const note = line.querySelector('.weekly-error');
+        if (!hits.length) note.textContent = errorText(e.code);
+        hits.forEach(x => note.appendChild(txt('div', '', longDate(x.date) + ' · ' + courtName(x.courtId)
+          + ' · ' + fmtRange(x.start, x.end) + ' — ' + x.title)));
+      });
+      result.className = 'weekly-status bad';
+      result.textContent = errors.length ? 'Время занято. Измените выделенные строки или дату начала.' : errorText(e.code);
+      footerNote.textContent = 'Проверьте форму';
+      if (commit) (list.querySelector('.invalid') || result).scrollIntoView({ block: 'center' });
+    } finally {
+      if (commit) { body.inert = false; saving = false; save.textContent = 'Сохранить'; }
+    }
+  }
+  from.addEventListener('input', queueCheck); to.addEventListener('input', queueCheck);
+  showModal(body); draw();
+  body.parentElement.scrollTop = 0;
+  if (!existing) title.focus();
 }
 
-function openEndSeries(s) {
+function openEndSchedule(rows) {
   const body = el('div');
-  body.innerHTML = '<h3>Завершить постоянную бронь</h3>'
-    + '<div class="m-sub">' + escapeHtml(s.title) + '</div>'
-    + '<div class="empty">Занятия до этой даты включительно остаются: и в истории, и в занятости '
-    + 'уже прошедших дней. Всё, что после, — исчезает из расписания.</div>';
-
+  const future = rows.every(s => s.from > todayIso());
+  body.append(txt('h3', '', future ? 'Удалить расписание?' : 'Завершить расписание?'),
+    txt('div', 'm-sub', scheduleSummary(rows)),
+    txt('p', '', 'После выбранной даты все занятия этой карточки будут сняты. Прошедшие занятия останутся в истории.'));
   const last = document.createElement('input');
-  last.type = 'date';
-  last.value = todayIso();
-  wrapField(body, 'Последнее занятие не позже', last);
-
+  last.type = 'date'; last.min = last.value = todayIso();
+  if (!future) wrapField(body, 'Последний день включительно', last);
   const acts = el('div', 'm-acts');
-  acts.appendChild(btn('Отмена', 'btn sec', closeModal));
-  acts.appendChild(btn('Завершить', 'btn danger', () => {
-    closeModal();
-    act(() => api('adminEndSeries', { seriesId: s.id, lastDate: last.value }), 'Постоянная бронь завершена');
+  acts.append(btn('Отмена', 'btn sec', closeModal), btn(future ? 'Удалить' : 'Завершить', 'btn danger', async () => {
+    if (await act(() => api('adminEndSchedule', { sources: scheduleRefs(rows), lastDate: last.value, confirm: true }),
+      'Расписание завершено')) closeModal();
   }));
   body.appendChild(acts);
   showModal(body);
@@ -4835,35 +4977,20 @@ function showClashes(data) {
 // Палитра приходит с сервера и там же проверяется: произвольный цвет
 // рано или поздно оказывается нечитаемым или неотличимым от «корт
 // закрыт». Клиентам на сайте цвета не показываются вовсе.
-function colorPicker(s) {
-  const box = el('div');
-  const wrap = el('div', 'swatches');
-  const colors = db.seriesColors || [];
-
-  colors.forEach(c => {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = 'swatch c-' + c.id + ((s.color || 'grass') === c.id ? ' on' : '');
-    // Подпись владельца важнее названия цвета: «Детская группа»
-    // объясняет, зачем нажимать, а «Зелёный» — нет.
-    b.title = colorTitle(c);
-    b.addEventListener('click', async () => {
-      try {
-        await api('setSeriesColor', { seriesId: s.id, color: c.id });
-        s.color = c.id;
-        render();
-        toast('Цвет: ' + colorTitle(c).toLowerCase());
-      } catch (e) { toast(errorText(e.code), 3500); }
+function colorPicker(rows) {
+  const box = el('div', 'swatches');
+  const same = rows.every(s => (s.color || 'grass') === (rows[0].color || 'grass'));
+  (db.seriesColors || []).forEach(c => {
+    const chosen = same && (rows[0].color || 'grass') === c.id;
+    const b = btn('', 'swatch c-' + c.id + (chosen ? ' on' : ''), () => {
+      if (!chosen) act(() => api('adminScheduleColor', { sources: scheduleRefs(rows), color: c.id }),
+        'Цвет расписания изменён');
     });
-    wrap.appendChild(b);
+    b.title = colorTitle(c);
+    b.setAttribute('aria-label', b.title);
+    box.appendChild(b);
+    if (chosen && c.label) box.dataset.label = c.label;
   });
-  box.appendChild(wrap);
-
-  // Что этот цвет значит — рядом с самими квадратиками. Иначе легенду
-  // приходится держать в голове, а её для того и заводили.
-  const mine = colors.find(c => c.id === (s.color || 'grass'));
-  if (mine && mine.label) box.appendChild(txt('div', 't3', mine.label));
-
   return box;
 }
 
@@ -4871,15 +4998,18 @@ function colorTitle(c) {
   return c.label ? c.label + ' (' + c.name.toLowerCase() + ')' : c.name;
 }
 
-function nextOccurrences(s, n) {
+function nextOccurrences(s, n, day) {
   const out = [];
+  const today = todayIso();
+  const first = s.from > today ? s.from : today;
   for (let i = 0; i < 60 && out.length < n; i++) {
-    const date = addDays(todayIso(), i);
-    if (!s.active) break;
-    if (s.from && date < s.from) continue;
+    const date = addDays(first, i);
+    if (s.active === false) break;
+    if (day != null && weekday(date) !== day) continue;
     if (s.to && date > s.to) break;
     if (seriesDays(s).indexOf(weekday(date)) === -1) continue;
     if ((s.skipDates || []).indexOf(date) !== -1) continue;
+    if (date === today && stamp(date, seriesSlotOn(s, date).start) <= Date.now()) continue;
     out.push(date);
   }
   return out;

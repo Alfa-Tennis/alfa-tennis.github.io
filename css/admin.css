@@ -460,6 +460,66 @@ table.cross td.pts { background: #F7F9F8; }
 .modal .m-sub { color: var(--ink-soft); font-size: 14px; margin-bottom: 14px; }
 .modal .m-acts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
 
+/* Недельное расписание */
+.weekly-toolbar { padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.weekly-toolbar .btn:last-child { margin-left: auto; }
+.weekly-title, .weekly-description, .weekly-card .acts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
+.weekly-title .t1 { overflow-wrap: anywhere; }
+.weekly-day { margin: 18px 0 8px; font-size: 15px; }
+.weekly-day:first-letter, .weekly-head b:first-letter { text-transform: uppercase; }
+.weekly-summary { margin: 6px 0; }
+.weekly-entry + .weekly-entry { border-top: 1px solid var(--line); }
+.weekly-entry + .weekly-more { padding-left: 46px; border-top: none; padding-top: 0; }
+.weekly-entry { padding: 5px 0; }
+.weekly-description { font-size: 14px; font-variant-numeric: tabular-nums; }
+.weekly-description .t2 { margin: 0; }
+.weekly-wd { background: var(--accent-tint); color: var(--accent-dark); border-radius: 6px;
+  min-width: 32px; text-align: center; padding: 2px 6px; }
+.weekly-card .swatches { margin: 0 auto 0 0; }
+.weekly-card .swatch { width: 24px; height: 24px; }
+.weekly-entry .btn { margin: 6px 6px 0 0; }
+.modal:has(.weekly-form) { max-width: 560px; }
+.weekly-dates, .weekly-grid, .weekly-tabs { display: grid; gap: 8px; grid-template-columns: repeat(2, minmax(0,1fr)); }
+.weekly-tabs { grid-template-columns: repeat(7, minmax(0,1fr)); margin: 6px 0 12px; }
+.weekly-tabs .btn { padding: 8px 0; }
+.weekly-form .field { min-width: 0; }
+.weekly-form .field input, .weekly-form .field select { min-width: 0; max-width: 100%; }
+.weekly-hint { color: var(--ink-soft); font-size: 13px; margin-bottom: 10px; }
+.weekly-group { padding: 8px 12px 10px; border: 1px solid var(--line); border-radius: 10px; margin-bottom: 8px; }
+.weekly-line + .weekly-line { margin-top: 10px; }
+.weekly-line + .weekly-line .field span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.weekly-line.invalid { border-radius: 5px; background: var(--danger-tint); box-shadow: 0 0 0 4px var(--danger-tint), 0 0 0 5px var(--danger); }
+.weekly-grid { grid-template-columns: repeat(3, minmax(0,1fr)) 32px; align-items: end; }
+.weekly-grid .field { margin-bottom: 0; }
+.weekly-grid select { padding: 8px; }
+.weekly-head { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+.weekly-line small { color: var(--ink-soft); overflow-wrap: anywhere; }
+.weekly-head .btn, .weekly-grid .btn { font-size: 18px; padding: 0; width: 32px; height: 32px; }
+.weekly-head .btn { margin-left: auto; }
+.weekly-grid .btn { margin-bottom: 3px; }
+.weekly-lock { font-size: 13px; display: block; margin-top: 7px; cursor: pointer; }
+.weekly-error, .weekly-status, .weekly-footer span { font-size: 13px; }
+.weekly-error { color: var(--accent-dark); }
+.weekly-error:not(:empty) { margin-top: 7px; }
+.invalid .weekly-error, .weekly-status.bad { color: var(--danger); font-weight: 600; }
+.weekly-status { padding: 9px 10px; margin: 10px 0; border-radius: 8px; background: var(--bg); }
+.weekly-status.good { background: var(--grass-tint); color: var(--ball-dk); }
+.weekly-status.bad { background: var(--danger-tint); }
+.weekly-footer { position: sticky; bottom: -18px; background: white; align-items: center;
+  padding: 12px 0; margin-bottom: -12px; border-top: 1px solid var(--line); }
+.weekly-footer span { margin-right: auto; color: var(--ink-soft); }
+@media (max-width: 520px) {
+  .backdrop:has(.weekly-form) { padding: 6px; }
+  .modal:has(.weekly-form) { padding: 12px; max-height: 96dvh; }
+  .weekly-footer { bottom: -12px; }
+  .weekly-footer span { font-size: 12px; }
+  .weekly-group { padding: 8px; }
+  .weekly-tabs, .weekly-grid { gap: 4px; }
+  .weekly-grid .field select, .weekly-dates .field input { padding: 8px 3px; font-size: 14px; }
+  .weekly-grid .field span { font-size: 12px; }
+  .weekly-toolbar .btn:last-child { margin-left: 0; }
+}
+
 .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%) translateY(12px);
   background: var(--ink); color: #fff; font-size: 14px; padding: 10px 16px; border-radius: 10px;
   opacity: 0; pointer-events: none; transition: opacity .15s, transform .15s; z-index: 60; }
