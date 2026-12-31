@@ -202,7 +202,7 @@ function attachPhoneMask(input) {
 
 const ERRORS = {
   'slot-taken': 'Это время только что заняли. Выберите другое или встаньте в очередь на него.',
-  'leaves-gap': 'Система не позволяет записать это время сейчас: на корте останутся пустые полчаса, которые никто не займёт. Выберите соседнее время.',
+  'leaves-gap': 'Сейчас это время недоступно. Между бронями останутся пустые полчаса. Выберите соседнее время.',
   'too-many-active': 'У вас уже две активные брони. Отмените одну, чтобы записаться снова.',
   'not-verified': 'Администратор ещё не подтвердил вашу заявку.',
   'too-many-no-shows': 'Из-за пропущенных броней записывает администратор. Позвоните в центр.',
@@ -1352,8 +1352,8 @@ function showView(name) {
 // ---------- Дни ----------
 
 // Считаем не сумму свободных клеток, а время, которое действительно
-// можно забронировать: свободные полчаса, к которым не примыкает ещё
-// столько же, продать нельзя — минимальная бронь час.
+// можно забронировать. При минимуме в полчаса учитываем и одиночные
+// свободные клетки, даже если заранее создавать такие окна нельзя.
 //
 // Раньше суммировались все свободные клетки, и на хвосте дня выходила
 // прямая ложь: чип обещал «свободно 1 ч», а подбор честно отвечал, что
@@ -1579,10 +1579,9 @@ function findOptions(dateIso, durationMinutes, opts) {
 
 // ---------- Пустые окна ----------
 //
-// Зеркало backend/slots.js. Корт сдаётся от часа, поэтому полчаса между
-// двумя бронями не купит никто. Время, которое оставляет такое окно не
-// вынужденно, система не записывает, пока до игры больше gapOpenHours, —
-// ближе к игре оно открывается для всех. Страница считает это заранее,
+// Зеркало backend/slots.js. Даже при брони от получаса сохраняем место
+// под час игры. Пока до игры больше gapOpenHours, разрешаем только
+// неизбежные окна. Страница считает это заранее,
 // чтобы сказать человеку до нажатия и назвать, когда время откроется.
 // Решает всё равно сервер.
 //
@@ -1598,9 +1597,7 @@ function gridWithPlan(grid, plan) {
   });
   return out;
 }
-function cellSellable(dateIso, grid, courtId, idx) {
-  const cfg = state.config.booking;
-  const need = Math.ceil(cfg.minBookingMinutes / cfg.slotStep);
+function cellSellable(dateIso, grid, courtId, idx, need) {
   for (let from = idx - need + 1; from <= idx; from++) {
     if (from < 0 || from + need - 1 >= grid.length) continue;
     const plan = planBooking(dateIso, grid, from, from + need - 1, { preferCourtId: courtId });
@@ -1610,7 +1607,7 @@ function cellSellable(dateIso, grid, courtId, idx) {
 }
 function gapsLeftBy(dateIso, grid, plan) {
   const cfg = state.config.booking;
-  const need = Math.ceil(cfg.minBookingMinutes / cfg.slotStep);
+  const need = Math.ceil(Math.max(60, cfg.minBookingMinutes) / cfg.slotStep);
   const after = gridWithPlan(grid, plan);
   const last = after.length - 1;
   const free = (i, id) => i >= 0 && i <= last && after[i].indexOf(id) !== -1;
@@ -1620,7 +1617,7 @@ function gapsLeftBy(dateIso, grid, plan) {
   const consider = (courtId, from, to) => {
     if (seen[courtId + ':' + from]) return;
     seen[courtId + ':' + from] = true;
-    for (let i = from; i <= to; i++) if (cellSellable(dateIso, after, courtId, i)) return;
+    for (let i = from; i <= to; i++) if (cellSellable(dateIso, after, courtId, i, need)) return;
     out.push({ courtId, start: slotAt(from), end: slotAt(to + 1) });
   };
   plan.segments.forEach(s => {
@@ -1895,7 +1892,7 @@ function explainCourtSwap(plan, wantedCourtId, grid) {
   if (!gapRule() || plan.switches !== 0 || plan.segments[0].courtId === wantedCourtId) return;
   if (!rangeFreeOn(grid, wantedCourtId, plan.fromIdx, plan.toIdx)) return;
   toast('Поставили на «' + courtNameOf(plan.segments[0].courtId) + '»: на «' + courtNameOf(wantedCourtId)
-    + '» остались бы пустые полчаса, которые никто не займёт. Нужен именно «' + courtNameOf(wantedCourtId)
+    + '» остались бы пустые полчаса. Нужен именно «' + courtNameOf(wantedCourtId)
     + '» — выберите его в строке «Корт» над списком времени.', 7000);
 }
 
@@ -2049,7 +2046,7 @@ function renderPicker() {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'opt' + (p.switches ? ' split' : '') + (gap.ok ? '' : ' gap') + (active ? ' on' : '');
-    if (!gap.ok) b.title = 'Сейчас не записать: останутся пустые полчаса, которые никто не займёт';
+    if (!gap.ok) b.title = 'Между бронями останутся пустые полчаса';
     b.innerHTML = '<span class="o-time">' + escapeHtml(fmtRange(start, end)) + '</span>'
       + '<span class="o-court">' + escapeHtml(courts) + (p.switches ? ' ⇄' : '')
       + (gap.ok ? '' : ' · ' + (gap.opensAt ? opensText(gap.opensAt) : 'не записать')) + '</span>';
@@ -2832,9 +2829,8 @@ function openGapBlocked(info, gaps, opensAt) {
   body.innerHTML = '<h3>Сейчас это время не записать</h3>'
     + '<div class="m-sub">' + escapeHtml(dayLabelLong(state.date, state.data.today) + ' · '
       + fmtRange(info.start, info.end)) + '</div>';
-  body.appendChild(txt('div', 'empty', 'Система не позволяет записать это время сейчас: после такой брони '
-    + gapHead(gaps).toLowerCase() + ' ' + gapsText(gaps) + '. Бронь у нас от '
-    + hoursText(cfg.minBookingMinutes) + ', и это время никто не сможет занять — оно просто пропадёт.'));
+  body.appendChild(txt('div', 'empty', gapHead(gaps) + ' ' + gapsText(gaps)
+    + '. Пока до игры есть время, мы сохраняем место для более длинной брони.'));
   if (opensAt) {
     body.appendChild(txt('div', 'empty', 'Запись на это время ' + opensText(opensAt)
       + ' — за ' + hoursText((cfg.gapOpenHours || 0) * 60) + ' до игры. Если к тому моменту оно будет свободно, '
@@ -4398,7 +4394,7 @@ function openMoveBooking(g) {
     const openH = cfg.gapOpenHours || 0;
     if (hiddenForGaps) {
       optsBox.appendChild(txt('div', 'empty', 'Часть свободного времени не показана: система не позволяет '
-        + 'перенести туда бронь сейчас — на корте остались бы пустые полчаса, которые никто не займёт.'
+        + 'перенести туда бронь сейчас — на корте остались бы пустые полчаса.'
         + (openH ? ' Такое время открывается за ' + hoursText(openH * 60) + ' до игры.' : '')));
     }
     if (hiddenForNight) {
