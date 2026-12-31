@@ -480,6 +480,7 @@ async function load() {
   // сюда с ключом зачёта: ?rating=m-singles-c3.
   const askedRating = asked.get('rating');
   if (askedRating && /^[a-z]+-[a-z]+-c\d$/.test(askedRating)) state.ratingTable = askedRating;
+  if (askedRating && /^\d{4}$/.test(asked.get('season'))) state.ratingSeason = asked.get('season');
   showView(askedRating != null ? 'rating'
     : telegramInitData() || askedDate || /[#&]book\b/.test(location.hash) ? 'book' : 'home');
   if (state.auth) refreshMine();

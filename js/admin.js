@@ -263,6 +263,11 @@ const ERRORS = {
   'manual-incomplete': 'Разложены не все участники — или состав только что изменился. Обновите страницу.',
   'manual-bad-group': 'Группы должны идти подряд с A, без пропусков.',
   'manual-small': 'В каждой группе должно быть хотя бы двое.',
+  'not-finished': 'Турнир ещё не доигран.',
+  'already-counted': 'Турнир уже завершён. Обновите карточку.',
+  'finish-pending': 'Идёт запись итогов. Обновите карточку через минуту.',
+  'confirm-levels': 'Обновите страницу и подтвердите игровые уровни при завершении.',
+  'carry-closed': 'Перенос очков доступен только за 2026 год.',
   'already-applied': 'Уровни по этим итогам уже пересчитаны.',
   // Импорт «Корзин игроков». Чаще всего сюда приносят соседний файл
   // клуба — таблицу «Рейтинг 2026 …»: тоже .xlsx, но корзин в нём нет.
@@ -5683,7 +5688,7 @@ function rosterBlock(s, roster) {
     acts.appendChild(btn('Пересчитать уровни', 'btn sm sec', async () => {
       const res = await act(() => api('adminOpenPlayLevelPreview', req));
       if (!res || !res.levels) return;
-      openLevels({ title: 'Тренировка «' + op.title + '» · ' + longDate(s.date) }, res.levels, null, {
+      openLevels({ title: 'Тренировка «' + op.title + '» · ' + longDate(s.date) }, res.levels, {
         errors: OPENPLAY_LEVEL_ERRORS,
         apply: overrides => api('adminOpenPlayLevelApply', Object.assign({ overrides }, req)),
       });
@@ -7252,6 +7257,7 @@ function renderTournaments(view) {
       + (t.fee ? ' · взнос ' + t.fee + ' ₽' : ' · без взноса')
       + (t.signupsClosed ? ' · запись закрыта' : '') + '</div>';
 
+    if (t.autoFinishAt) it.appendChild(txt('div', 't2', 'Автозавершение · ' + shortDateTime(t.autoFinishAt)));
     const acts = el('div', 'acts');
     acts.appendChild(btn('Открыть', 'btn sm', () => {
       state.tournamentId = t.id;
@@ -7300,6 +7306,7 @@ const POINTS_TOP = 10;
 
 function renderTourPoints(view, canEdit) {
   const data = db.tourPoints;
+  const canCarry = canEdit && data && data.season === '2026' && data.tables?.length > 0;
   const card = el('div', 'card');
   card.innerHTML = '<h2>Зачёт очков <span class="sub">по итогам турниров сезона</span></h2>';
   view.appendChild(card);
@@ -7398,7 +7405,7 @@ function renderTourPoints(view, canEdit) {
         // Правка переноса и отсюда — нажатием на строку: в день турнира
         // его ставят из состава, а «Иванову забыли пятнадцать очков»
         // вспоминается в другой день.
-        if (canEdit) {
+        if (canCarry) {
           tr.className = 'hit';
           tr.title = 'Поправить перенос';
           tr.addEventListener('click', () => openCarryRowForm(data.season, table, r));
@@ -7415,7 +7422,7 @@ function renderTourPoints(view, canEdit) {
           : 'Показать всех (' + table.rows.length + ')',
         'btn sm sec', () => { look.all = !look.all; draw(); }));
       }
-      if (canEdit && shown.length) more.appendChild(txt('span', 't2', 'Перенос правится нажатием на строку.'));
+      if (canCarry && shown.length) more.appendChild(txt('span', 't2', 'Перенос правится нажатием на строку.'));
     }
     search.addEventListener('input', () => { look.q = search.value; draw(); });
     draw();
@@ -7434,7 +7441,7 @@ function renderTourPoints(view, canEdit) {
       () => act(() => api('adminRebuildTourPoints', {}), 'Зачёт пересобран'))));
     card.appendChild(acts);
 
-    card.appendChild(txt('div', 'empty',
+    if (canCarry) card.appendChild(txt('div', 'empty',
       'Колонка «перенос» — очки, набранные до сайта: сезон начался без него, и обнулять '
       + 'людям набранное нельзя. Ставятся руками в составе турнира или кнопкой выше. '
       + 'С нового сезона переносить нечего — система считает сама.'));
@@ -7549,16 +7556,15 @@ function renderTournamentCard(view) {
       'Группы и сетка будут собраны заново. Это возможно, только пока не сыгран ни один матч.',
       () => act(() => api('adminTournamentResetDraw', { id: t.id }), 'Жеребьёвка сброшена'))));
   }
-  if (t.canStartPlayoff) {
+  if (t.canStartPlayoff && (t.playoffPlans?.length || t.early?.length)) {
     acts.appendChild(btn('Запустить плей-офф', 'btn sm', () => confirmPlayoff(t)));
   }
   if (canEdit && t.finished && !t.countedAt) {
     acts.appendChild(btn('Завершить турнир', 'btn sm', () => confirmFinish(t)));
   }
-  // Сводку могли закрыть не глядя, а счёт — поправить задним числом.
-  // Расчёт детерминированный, повторяется из текущих данных сколько
-  // угодно раз, поэтому кнопка остаётся, пока уровни не применены.
-  if (canEdit && t.countedAt && !t.levelAppliedAt) {
+  // Для прежних турниров и случаев, когда при завершении не хватало
+  // данных для расчёта, остаётся отдельное применение.
+  if (canEdit && t.countedAt && !t.finishPending && t.kind !== 'doubles' && !t.levelAppliedAt) {
     acts.appendChild(btn('Пересчитать уровни', 'btn sm', async () => {
       const res = await act(() => api('adminLevelPreview', { id: t.id }));
       if (res && res.levels) openLevels(t, res.levels);
@@ -7600,15 +7606,27 @@ function renderTournamentCard(view) {
     head.appendChild(row);
   }
 
+  if (t.autoFinishAt) {
+    head.appendChild(txt('div', 'empty', 'Все результаты внесены. Турнир завершится автоматически '
+      + shortDateTime(t.autoFinishAt) + ' по Москве.'
+      + (t.category && t.gender ? '' : ' Без разряда и категории турнирные очки не начислятся.')
+      + (t.kind === 'doubles' ? '' : ' Сервер рассчитает игровые уровни.')
+      + ' При исправлении счёта сутки начнутся заново.'));
+  } else if (t.finished && !t.countedAt && !t.canStartPlayoff) {
+    head.appendChild(txt('div', 'empty', 'Для автозавершения внесите результаты всех оставшихся матчей.'));
+  }
   renderTournamentPosts(head, t, canEdit);
 
-  if (t.countedAt) {
+  if (t.finishPending) {
+    head.appendChild(txt('div', 'empty', 'Итоги сохраняются. При сбое сервер повторит запись автоматически.'));
+  } else if (t.countedAt) {
     head.appendChild(txt('div', 'empty',
-      'Турнир завершён, сыгранное записано участникам в профиль.'
-      + (t.levelAppliedAt ? ' Игровые уровни пересчитаны.' : ' Игровые уровни ещё не пересчитаны.')));
-    // После «Согласен, внести поправки» сводка закрывается, и что именно
-    // внесено, раньше было не посмотреть нигде — только по карточке
-    // каждого. Сдвиги берутся из истории уровня по этому турниру.
+      (t.finishedAutomatically ? 'Турнир завершён автоматически. ' : 'Турнир завершён. ')
+      + 'Результаты записаны в профили участников.'
+      + (t.kind === 'doubles' ? ' Парные матчи не влияют на игровой уровень.'
+        : t.levelAppliedAt ? ' Игровые уровни пересчитаны.'
+          : ' Уровни не пересчитаны. ' + (LEVEL_ERRORS[t.levelError] || ''))));
+    // Сдвиги берутся из истории уровня по этому турниру.
     if (canEdit && t.levelAppliedAt) {
       const row = el('div', 'acts');
       row.appendChild(btn('Кого как сдвинуло', 'btn sm sec', () => openLevelShift(t.title, { tournamentId: t.id })));
@@ -8308,8 +8326,7 @@ function renderTournamentRoster(view, t, canEdit) {
     }
     if (db.tournamentPoints && !db.tournamentPoints.key) {
       card.appendChild(txt('div', 'empty',
-        'У турнира не выбраны пол или категория — зачёта у него нет, очки не начислятся '
-        + 'и перенести их некуда. Поправьте карточку.'));
+        'Чтобы начислить очки, укажите разряд и категорию турнира.'));
     }
   }
 
@@ -8395,7 +8412,7 @@ function renderTournamentRoster(view, t, canEdit) {
     // людей уже есть набранное. Правит владелец в любой момент: после
     // жеребьёвки правка сеяние этого турнира уже не двигает, а сумма
     // сезона нужна следующим. У пары — кнопкой в строке игрока.
-    if (!pair && canEdit && p.status !== 'withdrawn') {
+    if (!pair && canEdit && db.tournamentPoints?.season === '2026' && p.status !== 'withdrawn') {
       acts.appendChild(btn('Очки сезона', 'btn sm sec', () => openCarryForm(t, p.players[0], p.name)));
     }
     if (t.fee && !pair) {
@@ -8580,7 +8597,7 @@ function pairPlayerLine(t, p, i, withActs) {
       act(() => api('adminTournamentParticipant',
         { id: t.id, op: 'paid', participantId: p.id, playerId: id, paid: !mark }), 'Отметка изменена')));
   }
-  if (withActs && db.tournamentPoints && p.status !== 'withdrawn') {
+  if (withActs && db.tournamentPoints?.season === '2026' && p.status !== 'withdrawn') {
     acts.appendChild(btn('Очки сезона', 'btn sm sec', () => openCarryForm(t, id, (p.names || [])[i] || '')));
   }
   if (withActs && t.drawnAt && p.status !== 'withdrawn') {
@@ -9151,7 +9168,7 @@ function confirmDraw(t) {
       const small = Math.min.apply(null, p.sizes), big = Math.max.apply(null, p.sizes);
       it.innerHTML = '<div class="t1">' + (p.groupCount === 1 ? 'Одна группа, все со всеми' : p.groupCount + ' группы')
         + ' <span class="pill grey">' + p.sizes.join(', ') + '</span></div>'
-        + '<div class="t2">' + plural(p.variants.length ? p.variants[0].matches.groups : 0, 'матч', 'матча', 'матчей')
+        + '<div class="t2">' + plural(p.variants.length ? p.variants[0].matches.groups : p.sizes[0] * (p.sizes[0] - 1) / 2, 'матч', 'матча', 'матчей')
         + ' в группах · каждый сыграет ' + (small - 1) + (big !== small ? '–' + (big - 1) : '') + ' в группе'
         + (totals.length ? ' · всего с плей-офф ' + Math.min.apply(null, totals)
           + (Math.max.apply(null, totals) !== Math.min.apply(null, totals) ? '–' + Math.max.apply(null, totals) : '')
@@ -9162,12 +9179,21 @@ function confirmDraw(t) {
 
     const plan = plans.find(p => p.groupCount === groupCount);
     const variants = plan ? plan.variants : [];
-    if (!variants.some(v => v.scheme === choice.scheme && v.advance === choice.advance)) {
+    if (plan && groupCount === 1 && !variants.length) choice = { roundRobinOnly: true, scheme: 'fill' };
+    if (!(groupCount === 1 && choice.roundRobinOnly)
+      && !variants.some(v => v.scheme === choice.scheme && v.advance === choice.advance)) {
       const keep = variants.find(v => v.scheme === 'fill' && v.advance === Math.min(t.format.advance, (variants[variants.length - 1] || {}).advance || 1))
         || variants.find(v => v.scheme === 'fill') || variants[0];
       choice = keep ? { scheme: keep.scheme, advance: keep.advance } : choice;
     }
     ways.innerHTML = '';
+    if (groupCount === 1) {
+      const item = el('div', 'item pick' + (choice.roundRobinOnly ? ' on' : ''));
+      item.appendChild(txt('div', 't1', 'Без плей-офф'));
+      item.appendChild(txt('div', 't2', 'Места по таблице группы. Через сутки после последней игры турнир завершится сам.'));
+      item.addEventListener('click', () => { choice = { roundRobinOnly: true, scheme: 'fill' }; refresh(); });
+      ways.appendChild(item);
+    }
     variants.forEach(v => {
       const it = el('div', 'item pick' + (v.scheme === choice.scheme && v.advance === choice.advance ? ' on' : ''));
       it.innerHTML = playoffPlanHtml(v, groupCount);
@@ -9199,7 +9225,7 @@ function confirmDraw(t) {
   acts.appendChild(btn('Разыграть', 'btn', () => {
     closeModal();
     act(() => api('adminTournamentDraw', Object.assign({ id: t.id },
-      withGroups ? { groupCount, advance: choice.advance, scheme: choice.scheme } : {})))
+      withGroups ? { groupCount, advance: choice.advance, scheme: choice.scheme, roundRobinOnly: !!choice.roundRobinOnly } : {})))
       .then(res => { if (res) toast('Жеребьёвка проведена. Проставьте время первых матчей и нажмите «Разослать».', 6000); });
   }));
   body.appendChild(acts);
@@ -9331,6 +9357,7 @@ function openManualDraw(t) {
     closeModal();
     act(() => api('adminTournamentDraw', {
       id: t.id, manual: true, seats, advance: Number(advance.value),
+      roundRobinOnly: advance.value === 'none',
     })).then(res => { if (res) toast('Группы записаны. Проставьте время первых матчей и нажмите «Разослать».', 6000); });
   });
   acts.appendChild(save);
@@ -9384,12 +9411,15 @@ function openManualDraw(t) {
 
     // Выходит меньше, чем играет в самой маленькой группе.
     const smallest = left.length ? Math.min.apply(null, groupSizes(count, groupCount)) : Math.min.apply(null, sizes);
+    const noPlayoff = groupCount === 1 && advance.value === 'none';
     const keep = Number(advance.value) || t.format.advance;
     advance.innerHTML = '';
-    for (let n = 1; n < Math.max(2, smallest); n++) {
+    for (let n = groupCount === 1 ? 2 : 1; n < Math.max(2, smallest); n++) {
       advance.appendChild(opt(String(n), n === 1 ? 'по одному' : 'по ' + n));
     }
-    advance.value = String(Math.max(1, Math.min(keep, smallest - 1)));
+    if (groupCount === 1) advance.appendChild(opt('none', 'Без плей-офф'));
+    advance.value = noPlayoff || (groupCount === 1 && smallest <= 2) ? 'none'
+      : String(Math.max(groupCount === 1 ? 2 : 1, Math.min(keep, smallest - 1)));
 
     let text = '';
     let ready = false;
@@ -9419,20 +9449,39 @@ function openManualDraw(t) {
   showModal(body);
 }
 
-function confirmFinish(t) {
+async function confirmFinish(t) {
+  const warning = t.autoFinishAt ? '' : t.canStartPlayoff
+    ? 'Плей-офф не запущен. Итоги будут по таблице группы. '
+    : 'В сетке остались матчи без результата. Они не повлияют на итог. ';
+  const note = warning + (t.category && t.gender
+    ? 'Запишем результаты в профили и начислим турнирные очки.'
+    : 'Запишем результаты в профили. Чтобы начислить очки, сначала укажите разряд и категорию турнира.');
+  const finish = async overrides => {
+    const res = await api('adminFinishTournament', { id: t.id, confirmLevels: true, overrides });
+    const body = el('div');
+    body.appendChild(txt('h3', '', 'Турнир завершён'));
+    const points = pointsNote(res.points);
+    if (points) body.appendChild(points);
+    if (t.kind !== 'doubles') body.appendChild(txt('div', 'empty', res.tournament.levelAppliedAt
+      ? 'Игровые уровни пересчитаны.' : LEVEL_ERRORS[res.tournament.levelError] || 'Уровни не изменились.'));
+    body.appendChild(btn('Закрыть', 'btn', closeModal));
+    showModal(body);
+    return res;
+  };
+  if (t.kind !== 'doubles') {
+    const res = await act(() => api('adminLevelPreview', { id: t.id }));
+    if (res) openLevels(t, res.levels, { finish: note, apply: finish });
+    return;
+  }
   const body = el('div');
-  body.innerHTML = '<h3>Завершить турнир?</h3>'
-    + '<div class="m-sub">' + escapeHtml(t.title) + '</div>'
-    + '<div class="empty">Всем, кто сыграл хотя бы матч, прибавится сыгранный турнир в профиль, '
-    + 'а победителю — победа. Начисляется один раз. Следом откроется пересчёт игровых уровней — '
-    + 'он ничего не меняет, пока вы не согласитесь.</div>';
+  body.appendChild(txt('h3', '', 'Завершить турнир?'));
+  body.appendChild(txt('div', 'm-sub', t.title));
+  body.appendChild(txt('div', 'empty', note + ' Игровые уровни не изменятся.'));
+  const debt = feeDebtNote(t);
+  if (debt) body.appendChild(debt);
   const acts = el('div', 'm-acts');
   acts.appendChild(btn('Отмена', 'btn sec', closeModal));
-  acts.appendChild(btn('Завершить', 'btn', async () => {
-    closeModal();
-    const res = await act(() => api('adminFinishTournament', { id: t.id }), 'Турнир завершён');
-    if (res && res.levels) openLevels(t, res.levels, res.points);
-  }));
+  acts.appendChild(btn('Завершить', 'btn', () => { closeModal(); act(() => finish([])); }));
   body.appendChild(acts);
   showModal(body);
 }
@@ -9516,16 +9565,14 @@ function feeDebtNote(t) {
 
 // Окно одно на турнир и тренировку: у тренировки `opts` несёт свои
 // тексты отказов и своё применение, `t` — только подпись.
-function openLevels(t, data, pointsData, opts) {
+function openLevels(t, data, opts) {
   const o = opts || {};
   const errors = o.errors || LEVEL_ERRORS;
   const body = el('div');
   body.innerHTML = '<h3>Пересчёт игровых уровней</h3>'
     + '<div class="m-sub">' + escapeHtml(t.title) + '</div>';
 
-  const note = pointsNote(pointsData);
-  if (note) body.appendChild(note);
-
+  if (o.finish) body.appendChild(txt('div', 'empty', o.finish));
   const debt = feeDebtNote(t);
   if (debt) body.appendChild(debt);
 
@@ -9534,7 +9581,11 @@ function openLevels(t, data, pointsData, opts) {
       + escapeHtml(errors[data.error] || 'Двигать некого: никто не сыграл ни одного матча.')
       + '</div>';
     const only = el('div', 'm-acts');
-    only.appendChild(btn('Закрыть', 'btn sec', closeModal));
+    only.appendChild(btn(o.finish ? 'Отмена' : 'Закрыть', 'btn sec', closeModal));
+    if (o.finish) only.appendChild(btn('Завершить без изменения уровней', 'btn', () => {
+      closeModal();
+      act(() => o.apply([]));
+    }));
     body.appendChild(only);
     showModal(body);
     return;
@@ -9570,13 +9621,13 @@ function openLevels(t, data, pointsData, opts) {
   body.appendChild(list);
 
   const acts = el('div', 'm-acts');
-  acts.appendChild(btn('Позже', 'btn sec', closeModal));
-  acts.appendChild(btn('Согласен, внести поправки', 'btn', () => {
+  acts.appendChild(btn(o.finish ? 'Отмена' : 'Позже', 'btn sec', closeModal));
+  acts.appendChild(btn(o.finish ? 'Подтвердить уровни и завершить турнир' : 'Согласен, внести поправки', 'btn', () => {
     const payload = [];
     overrides.forEach((v, clientId) => payload.push({ clientId, ntrp: v }));
     closeModal();
     act(() => (o.apply ? o.apply(payload) : api('adminApplyLevels', { id: t.id, overrides: payload })),
-      'Уровни обновлены');
+      o.finish ? null : 'Уровни обновлены');
   }));
   body.appendChild(acts);
   showModal(body);
