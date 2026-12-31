@@ -463,6 +463,38 @@ table.cross td.pts { background: #F7F9F8; }
 /* Недельное расписание */
 .weekly-toolbar { padding-bottom: 12px; border-bottom: 1px solid var(--line); }
 .weekly-toolbar .btn:last-child { margin-left: auto; }
+.modal:has(.order-editor) { max-width: 640px; }
+.order-editor { display: flex; flex-direction: column; max-height: calc(90dvh - 36px); }
+.order-editor .m-acts { justify-content: flex-end; }
+.order-list { overflow-y: auto; overscroll-behavior: contain; overflow-anchor: none; padding: 2px; }
+.order-row { display: flex; align-items: center; gap: 6px; padding: 6px 8px 6px 0;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+.order-row + .order-row { margin-top: 6px; }
+.order-row:focus-within { border-color: var(--accent); }
+.order-row.dragging { position: relative; z-index: 1; background: var(--accent-tint);
+  border-color: var(--accent); box-shadow: var(--shadow); }
+.order-grip { flex: 0 0 36px; align-self: stretch; cursor: grab; touch-action: none; user-select: none;
+  display: grid; place-items: center; color: var(--ink-soft); }
+.order-grip::before { content: ''; width: 14px; height: 21px;
+  background: radial-gradient(circle, currentColor 1.8px, transparent 2px) 0 0 / 7px 7px; }
+.order-grip:hover { color: var(--accent); }
+.order-row.dragging .order-grip { cursor: grabbing; color: var(--accent); }
+.order-number { color: var(--accent-dark); font-variant-numeric: tabular-nums; min-width: 2ch; text-align: center; }
+.order-info { flex: 1; min-width: 0; overflow-wrap: anywhere; margin: 0 6px; }
+.order-info div { font-size: 13px; color: var(--ink-soft); }
+.order-row .btn { flex: 0 0 38px; height: 38px; padding: 0; font-size: 20px; color: var(--accent-dark); }
+.order-row .btn:disabled { opacity: .35; }
+@media (max-width: 520px) {
+  .backdrop:has(.order-editor) { padding: 6px; }
+  .modal:has(.order-editor) { padding: 12px; max-height: 96dvh; }
+  .order-editor { max-height: calc(96dvh - 24px); }
+  .order-editor .m-sub { font-size: 13px; margin-bottom: 8px; }
+  .order-row { gap: 4px; padding-right: 4px; }
+  .order-grip { flex-basis: 30px; }
+  .order-info { margin: 0 2px; font-size: 14px; }
+  .order-row .btn { flex-basis: 34px; }
+  .order-editor .m-acts .btn { padding: 10px 12px; }
+}
 .weekly-title, .weekly-description, .weekly-card .acts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
 .weekly-title .t1 { overflow-wrap: anywhere; }
 .weekly-day { margin: 18px 0 8px; font-size: 15px; }

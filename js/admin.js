@@ -109,6 +109,7 @@ async function api(action, payload) {
 const ERRORS = {
   'invalid-schedule': 'Проверьте дни, интервалы и привязку к клиенту.',
   'schedule-stale': 'Расписание изменилось. Обновите список перед повторной правкой.',
+  'schedule-order-stale': 'Список карточек уже изменился. Обновите вкладку и расставьте карточки заново.',
   'schedule-started': 'Сегодня это занятие уже началось. Выберите дату начала с завтрашнего дня.',
   'no-occurrence': 'В выбранном периоде нет такого дня недели. Измените даты.',
   'forbidden': 'Не хватает прав. Войдите под учётной записью администратора.',
@@ -694,6 +695,7 @@ async function loadAll() {
     // Кто играет ночью без администратора — тоже «Заявки».
     night: (b.night && b.night.night) || null,
     series: day.series || [],
+    scheduleOrder: day.scheduleOrder || [],
     seriesColors: day.seriesColors || [],
     exceptions: day.exceptions || [],
     bookings,
@@ -4295,6 +4297,147 @@ function activeSchedules() {
   const today = todayIso();
   return [...groupedSchedules(db.series.filter(s => s.active !== false && (!s.to || s.to >= today))).values()];
 }
+function scheduleTitle(rows) {
+  return [...new Set(rows.map(s => s.title))].join(' / ');
+}
+
+function openScheduleOrder(groups) {
+  const before = db.scheduleOrder;
+  const body = el('div', 'order-editor');
+  const list = el('div', 'order-list');
+  const actions = el('div', 'm-acts');
+  const cancel = btn('Отмена', 'btn sec', closeModal);
+  const save = btn('Сохранить порядок', 'btn', async () => {
+    save.disabled = cancel.disabled = list.inert = true;
+    const result = await act(() => api('adminScheduleOrder', { before, order: ids() }), 'Порядок сохранён');
+    if (result && body.isConnected) closeModal();
+    save.disabled = cancel.disabled = list.inert = false;
+  });
+  save.disabled = true;
+  actions.append(cancel, save);
+  body.append(txt('h3', '', 'Порядок карточек'),
+    txt('div', 'm-sub', 'Все действующие карточки без фильтров. Перетащите за точки или нажмите стрелку. Порядок общий для всех администраторов.'),
+    list, actions);
+
+  const ids = () => Array.from(list.children, row => row.dataset.id);
+  function update() {
+    const order = ids();
+    save.disabled = order.every((id, i) => id === before[i]);
+    Array.from(list.children).forEach((row, i) => {
+      row.querySelector('.order-number').textContent = i + 1;
+      const [top, up, down] = row.querySelectorAll('button');
+      top.disabled = up.disabled = i === 0;
+      down.disabled = i === order.length - 1;
+    });
+  }
+  function move(row, to) {
+    const button = document.activeElement;
+    if (to === 'top') list.prepend(row);
+    else if (to === 'up') row.previousElementSibling.before(row);
+    else row.nextElementSibling.after(row);
+    update();
+    if (row.contains(button)) (button.disabled ? row.querySelector('button:enabled') : button).focus({ preventScroll: true });
+    row.scrollIntoView({ block: 'nearest' });
+  }
+  before.forEach(id => {
+    const rows = groups.get(id);
+    const row = el('div', 'order-row');
+    row.dataset.id = id;
+    const grip = el('div', 'order-grip');
+    grip.title = 'Перетащить карточку';
+    const name = scheduleTitle(rows);
+    const info = el('div', 'order-info');
+    const slots = rows.flatMap(s => seriesDays(s).map(day => ({ day, s }))).sort(byWeekTime);
+    const days = [...new Set(slots.map(x => WD_SHORT[x.day]))].join(', ');
+    const times = new Set(rows.map(s => fmtRange(s.start, s.end)));
+    const summary = txt('div', '', days + (times.size === 1 ? ' ' + [...times][0]
+      : ' · ' + plural(slots.length, 'занятие', 'занятия', 'занятий')));
+    summary.title = slots.map(({ day, s }) => WD_SHORT[day] + ' ' + fmtRange(s.start, s.end)
+      + ' · ' + courtName(s.courtId)).join('\n');
+    info.append(txt('b', '', name), summary);
+    row.append(grip, el('span', 'order-number'), info);
+    for (const [to, icon, label] of [['top', '⤒', 'На первое место'], ['up', '↑', 'Выше'], ['down', '↓', 'Ниже']]) {
+      const b = btn(icon, 'btn sec', () => move(row, to));
+      b.title = label;
+      b.setAttribute('aria-label', label + ' — ' + name);
+      row.appendChild(b);
+    }
+    list.appendChild(row);
+  });
+  update();
+  enableOrderDrag(list, update);
+  showModal(body);
+}
+
+function enableOrderDrag(list, update) {
+  let drag, frame;
+  // Захват на списке переживает перестановку самой строки. Прокрутка
+  // пальцем за заголовок остаётся обычной, тянуть можно только за точки.
+  list.addEventListener('pointerdown', e => {
+    if (drag || !e.isPrimary || e.button !== 0 || !e.target.closest('.order-grip')) return;
+    e.preventDefault();
+    const row = e.target.closest('.order-row');
+    drag = { row, next: row.nextElementSibling, id: e.pointerId, y: e.clientY, startY: e.clientY, shift: 0,
+      offset: e.clientY - row.getBoundingClientRect().top };
+    list.setPointerCapture(e.pointerId);
+    row.classList.add('dragging');
+    frame = requestAnimationFrame(position);
+  });
+  list.addEventListener('pointermove', e => {
+    if (drag && drag.id === e.pointerId) drag.y = e.clientY;
+  });
+  function position() {
+    const { row, y, offset } = drag;
+    if (!list.getClientRects().length) return finish(true);
+    frame = requestAnimationFrame(position);
+    if (drag.lastY == null && Math.abs(y - drag.startY) < 4) return;
+    const box = list.getBoundingClientRect();
+    const scroll = list.scrollTop;
+    if (y < box.top + 36) list.scrollTop -= Math.min(14, (box.top + 36 - y) / 3);
+    else if (y > box.bottom - 36) list.scrollTop += Math.min(14, (y - box.bottom + 36) / 3);
+    if (drag.lastY === y && list.scrollTop === scroll) return;
+    drag.lastY = y;
+    const height = row.getBoundingClientRect().height;
+    const top = Math.max(box.top, Math.min(box.bottom - height, y - offset));
+    // Как только край захваченной карточки проходит середину соседней,
+    // освобождаем место. Так крайние позиции доступны и у границ списка.
+    let edge = top;
+    const next = Array.from(list.children).find(other => {
+      if (other === row) { edge = top + height; return false; }
+      const rect = other.getBoundingClientRect();
+      return edge < rect.top + rect.height / 2;
+    }) || null;
+    if (row.nextElementSibling !== next) {
+      list.insertBefore(row, next);
+      update();
+    }
+    drag.shift += top - row.getBoundingClientRect().top;
+    row.style.transform = 'translateY(' + drag.shift + 'px)';
+  }
+  function finish(cancel) {
+    cancelAnimationFrame(frame);
+    const { row, next } = drag;
+    drag = null;
+    if (cancel) list.insertBefore(row, next);
+    row.style.transform = '';
+    row.classList.remove('dragging');
+    update();
+  }
+  list.addEventListener('pointerup', e => {
+    if (!drag || drag.id !== e.pointerId) return;
+    cancelAnimationFrame(frame);
+    drag.y = e.clientY;
+    position();
+    if (drag) finish(false);
+  });
+  list.addEventListener('lostpointercapture', e => {
+    if (drag && drag.id === e.pointerId) finish(true);
+  });
+}
+
+function byWeekTime(a, b) {
+  return WD_ORDER.indexOf(a.day) - WD_ORDER.indexOf(b.day) || a.s.start.localeCompare(b.s.start);
+}
 function sameTitle(a, b) {
   const norm = x => x.toLowerCase().trim().replace(/\s+/g, ' ');
   return norm(a) === norm(b);
@@ -4367,8 +4510,17 @@ function renderSeries(view) {
   card.innerHTML = '<h2>Постоянные брони <span class="sub">повторяются каждую неделю</span></h2>';
   const toolbar = el('div', 'acts weekly-toolbar');
   toolbar.append(btn('По тренерам', 'btn sm' + (state.byDay ? ' sec' : ''), () => { state.byDay = false; render(); }),
-    btn('По дням недели', 'btn sm' + (state.byDay ? '' : ' sec'), () => { state.byDay = true; render(); }),
-    btn('Завести постоянную бронь', 'btn sm', () => openSeriesForm()));
+    btn('По дням недели', 'btn sm' + (state.byDay ? '' : ' sec'), () => { state.byDay = true; render(); }));
+  const activeGroups = groupedSchedules(active);
+  if (!state.byDay && db.scheduleOrder.length > 1) {
+    toolbar.appendChild(btn('Изменить порядок', 'btn sm sec', () => {
+      if (db.scheduleOrder.length !== activeGroups.size || db.scheduleOrder.some(id => !activeGroups.has(id))) {
+        return toast(errorText('schedule-order-stale'), 5000);
+      }
+      openScheduleOrder(activeGroups);
+    }));
+  }
+  toolbar.appendChild(btn('Завести постоянную бронь', 'btn sm', () => openSeriesForm()));
   card.appendChild(toolbar);
 
   // Навигация: к десятку постоянных броней список ещё читается глазами,
@@ -4430,8 +4582,12 @@ function renderSeries(view) {
   else if (!visible.length) card.appendChild(txt('div', 'empty', 'Под этот фильтр ничего не подходит.'));
 
   const sorted = visible.flatMap(s => seriesDays(s).filter(d => state.seriesDay == null || d === state.seriesDay)
-    .map(day => ({ s, day }))).sort((a, b) => WD_ORDER.indexOf(a.day) - WD_ORDER.indexOf(b.day)
-      || a.s.start.localeCompare(b.s.start));
+    .map(day => ({ s, day }))).sort(byWeekTime);
+  if (!state.byDay) {
+    const positions = new Map(db.scheduleOrder.map((id, i) => [id, i]));
+    const rank = s => positions.get(cardKey(s)) ?? positions.size;
+    sorted.sort((a, b) => rank(a.s) - rank(b.s));
+  }
   const groups = groupedSchedules(state.seriesEnded ? all : active);
   const joinable = activeSchedules();
   const items = new Map();
@@ -4448,7 +4604,7 @@ function renderSeries(view) {
     if (!items.has(id)) {
       const it = el('div', 'item weekly-card' + (ended ? ' past' : ''));
       const heading = el('div', 'weekly-title');
-      heading.appendChild(txt('div', 't1', [...new Set(rows.map(x => x.title))].join(' / ')));
+      heading.appendChild(txt('div', 't1', scheduleTitle(rows)));
       if (s.forTournaments) heading.appendChild(txt('span', 'pill grey', 'Резерв под турниры'));
       if (ended) heading.appendChild(txt('span', 'pill grey', 'Завершена'));
       const cl = clientById(s.clientId);
